@@ -329,13 +329,11 @@
         <a class="btn" href="#contact">상담 신청</a>
         <a class="btn-ghost" href="tel:+821086910594">전화 문의</a>
         <a class="btn-dark" href="http://pf.kakao.com/_xfxhhZX/chat" target="_blank" rel="noopener">카카오톡 문의</a>
-        <button class="btn-dark" type="button" onclick="openAdminLogin()">관리자</button>
       </div>
       <div class="notice" aria-live="polite">
         <strong>안내</strong>
         <span>메인 화면에서는 반별 진행 차시를 확인할 수 있으며, 각 차시 상세 안내는 해당 반 학부모만 4자리 코드 입력 후 열람할 수 있습니다.</span>
       </div>
-      <div class="admin-banner" id="adminBanner"></div>
     </div>
   </header>
 
@@ -360,7 +358,6 @@
     <section class="section" id="courses">
       <div class="section-head">
         <div class="section-title">📚 반별 커리큘럼</div>
-        <button id="addClassButton" class="icon-btn" type="button" onclick="addClass()" aria-label="반 추가" title="반 추가" hidden>＋</button>
       </div>
       <p class="section-desc">각 반 카드에서 현재 수업 중인 책, 커리큘럼, 진행 차시를 확인할 수 있습니다. 차시별 상세 안내는 해당 반 학부모가 4자리 열람 코드를 입력한 뒤 확인할 수 있습니다.</p>
       <div class="grid" id="courseList"></div>
@@ -437,7 +434,7 @@
     <section class="section" id="bottom-contact">
       <div class="cta-card">
         <h2>문의는 아래 연락처로 편하게 주세요</h2>
-        <p>전화 문의와 카카오톡 채널 상담을 함께 이용하실 수 있습니다. 반 제목과 진행 차시는 관리자 모드에서 브라우저 기준으로 저장·수정됩니다.</p>
+        <p>전화 문의와 카카오톡 채널 상담을 함께 이용하실 수 있습니다. 공개 페이지에서는 운영 중인 반과 진행 차시, 학부모용 차시 안내를 확인하실 수 있습니다.</p>
         <div class="hero-actions" style="margin-top:14px;">
           <a class="btn-ghost" href="tel:+821086910594">전화 010-8691-0594</a>
           <a class="btn-dark" href="http://pf.kakao.com/_xfxhhZX/chat" target="_blank" rel="noopener">카카오톡 채널 문의</a>
@@ -446,7 +443,7 @@
     </section>
 
     <div class="footnote">
-      본 페이지는 공개용 소개 페이지이며, 반 제목·진행 차시·학부모용 4자리 코드·수업 안내는 관리자 모드에서 브라우저 기준으로 저장·수정됩니다.
+      본 페이지는 공개용 소개 페이지이며, 반별 진행 차시와 학부모용 4자리 코드 기반 차시 안내를 확인할 수 있습니다.
     </div>
   </main>
 
@@ -454,7 +451,6 @@
     <a class="tab-item active" href="#top" aria-label="홈"><i>🏠</i>홈</a>
     <a class="tab-item" href="#courses" aria-label="반별 커리큘럼"><i>📚</i>반안내</a>
     <button class="tab-item" type="button" onclick="openInquiry()" aria-label="상담 신청"><i>📞</i>상담</button>
-    <button class="tab-item" type="button" onclick="openAdminLogin()" aria-label="관리자"><i>⚙️</i>관리자</button>
   </nav>
 
   <div id="modal" class="modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="modalTitle" aria-describedby="modalSub">
@@ -464,7 +460,7 @@
 
   <script>
     const TOTAL = 9;
-    const ADMIN_CODE = 'davinci2025';
+    const ADMIN_CODE = '';
     const memoryStore = {};
 
     function readStore(key, fallback, useSession = false) {
@@ -498,7 +494,7 @@
     }
 
     let lastFocus = null;
-    let isAdmin = readStore('beomeo_davinci_admin_mode', false, true);
+    let isAdmin = false;
     let pendingGuide = null;
     let parentAccess = readStore('beomeo_davinci_parent_access', {}, false);
 
@@ -724,17 +720,7 @@
     }
 
     function renderAdminBanner() {
-      const banner = document.getElementById('adminBanner');
-      const addClassButton = document.getElementById('addClassButton');
-      if (!isAdmin) {
-        banner.classList.remove('show');
-        banner.textContent = '';
-        if (addClassButton) addClassButton.hidden = true;
-        return;
-      }
-      banner.classList.add('show');
-      banner.innerHTML = '<strong>관리자 모드 활성화</strong><br>반 제목, 진행 차시, 학부모용 4자리 코드, 그날 수업 안내를 수정할 수 있으며, 반별 커리큘럼 상단의 플러스 버튼으로 새 반도 추가할 수 있습니다.';
-      if (addClassButton) addClassButton.hidden = false;
+      return;
     }
 
     function requestGuide(classId, step) {
@@ -820,7 +806,7 @@
           <p>${fb || '아직 등록된 피드백 예시는 없습니다.'}</p>
         </div>
         <div class="modal-actions">
-          ${isAdmin ? `<button class="btn" type="button" onclick="openAdminPanel()">관리자 수정</button>` : `<button class="btn" type="button" onclick="openInquiry()">상담 신청</button>`}
+          <button class="btn" type="button" onclick="openInquiry()">상담 신청</button>
           <button class="btn-ghost" type="button" onclick="closeModal()">닫기</button>
         </div>
       `, '.btn');
@@ -947,49 +933,20 @@
 
     function openAdminLogin() {
       openModal(`
-        <h2 id="modalTitle" class="modal-title">관리자 로그인</h2>
-        <p id="modalSub" class="modal-sub">관리자 화면으로 들어가려면 비밀번호를 입력해 주세요. 로그인 후 현재 수업 중인 책 제목, 진행 차시, 학부모용 4자리 코드, 그날 수업 안내를 수정할 수 있습니다.</p>
-        <div class="field">
-          <label for="adminCode">관리자 비밀번호</label>
-          <input id="adminCode" type="password" placeholder="관리자 비밀번호 입력" onkeydown="if(event.key==='Enter') loginAdmin()" />
-          <div id="adminLoginError" class="hint" style="color:#ffb3b3; display:none;">관리자 비밀번호를 확인해 주세요.</div>
-          <div class="hint">현재 비밀번호: davinci2025</div>
-        </div>
+        <h2 id="modalTitle" class="modal-title">내부 전용 페이지 안내</h2>
+        <p id="modalSub" class="modal-sub">이 공개용 페이지에서는 관리자 기능을 제공하지 않습니다. 관리자 전용 내부 파일에서만 반 수정, 학부모 관리, 수업 내용 등록 기능을 사용할 수 있습니다.</p>
         <div class="modal-actions">
-          <button class="btn" type="button" onclick="loginAdmin()">로그인</button>
-          ${isAdmin ? `<button class="btn-dark" type="button" onclick="openAdminPanel()">이미 로그인됨 · 관리자 화면 열기</button>` : ''}
           <button class="btn-ghost" type="button" onclick="closeModal()">닫기</button>
         </div>
-      `, '#adminCode');
+      `, '.btn-ghost');
     }
 
     function loginAdmin() {
-      const input = document.getElementById('adminCode');
-      const error = document.getElementById('adminLoginError');
-      const code = input?.value.trim() || '';
-      if (error) {
-        error.style.display = 'none';
-        error.textContent = '관리자 비밀번호를 확인해 주세요.';
-      }
-      if (code !== ADMIN_CODE) {
-        if (error) {
-          error.style.display = 'block';
-          error.textContent = '관리자 비밀번호가 올바르지 않습니다.';
-        }
-        if (input) input.focus();
-        return;
-      }
-      isAdmin = true;
-      writeStore('beomeo_davinci_admin_mode', true, true);
-      renderCourses();
-      openAdminPanel();
+      return;
     }
 
     function logoutAdmin() {
-      isAdmin = false;
-      removeStore('beomeo_davinci_admin_mode', true);
-      closeModal();
-      renderCourses();
+      return;
     }
 
     function changeStep(classId, delta) {
@@ -1168,100 +1125,7 @@
     }
 
     function openAdminPanel() {
-      const firstClassId = classes.length ? classes[0].id : null;
-      const html = `
-        <h2 id="modalTitle" class="modal-title">관리자 수정</h2>
-        <p id="modalSub" class="modal-sub">현재 수업 중인 책 제목, 진행 차시, 학부모용 4자리 코드, 수업 내용, 학부모 명단, 발송 이력을 한 화면에서 관리할 수 있습니다. 반별 커리큘럼 상단의 플러스 버튼이나 아래 버튼으로 새 반을 추가할 수 있고, 저장은 자동으로 적용됩니다.</p>
-        <div class="modal-actions">
-          <button class="btn" type="button" onclick="addClass()">＋ 새 반 추가</button>
-        </div>
-        <div class="admin-list">
-          ${classes.map(item => `
-            <div class="admin-card">
-              <div class="admin-card-head">
-                <h3>${item.day} ${item.time} · ${item.type}</h3>
-                <button class="btn-danger" type="button" onclick="removeClass(${item.id})">반 삭제</button>
-              </div>
-              <div class="admin-meta-grid">
-                <div class="field" style="margin-top:0;">
-                  <label for="day-${item.id}">요일</label>
-                  <input id="day-${item.id}" value="${escapeHtml(item.day)}" oninput="updateClassField(${item.id}, 'day', this.value)" />
-                </div>
-                <div class="field" style="margin-top:0;">
-                  <label for="time-${item.id}">시간</label>
-                  <input id="time-${item.id}" value="${escapeHtml(item.time)}" oninput="updateClassField(${item.id}, 'time', this.value)" />
-                </div>
-                <div class="field" style="margin-top:0;">
-                  <label for="type-${item.id}">반 유형</label>
-                  <input id="type-${item.id}" value="${escapeHtml(item.type)}" oninput="updateClassField(${item.id}, 'type', this.value)" />
-                </div>
-              </div>
-              <div class="field">
-                <label for="title-${item.id}">현재 수업 중인 책 제목 / 반 이름</label>
-                <input id="title-${item.id}" value="${escapeHtml(item.title)}" oninput="updateClassField(${item.id}, 'title', this.value)" />
-              </div>
-              <div class="field">
-                <label for="subtitle-${item.id}">반 소개 문구</label>
-                <input id="subtitle-${item.id}" value="${escapeHtml(item.subtitle)}" oninput="updateClassField(${item.id}, 'subtitle', this.value)" />
-              </div>
-              <div class="field">
-                <label for="curriculum-${item.id}">커리큘럼 (한 줄에 한 항목)</label>
-                <textarea id="curriculum-${item.id}" placeholder="커리큘럼을 한 줄에 하나씩 입력하세요" oninput="updateCurriculum(${item.id}, this.value)">${escapeHtml((item.curriculum || []).join('\n'))}</textarea>
-              </div>
-              <div class="mini-text">공개 페이지의 반 카드와 상담 신청 항목이 즉시 변경됩니다.</div>
-              <div class="field">
-                <label for="code-${item.id}">학부모 열람 코드 (숫자 4자리)</label>
-                <input id="code-${item.id}" inputmode="numeric" maxlength="4" value="${escapeHtml(item.parentCode || '')}" placeholder="예: 1201" oninput="this.value=this.value.replace(/\D/g,'').slice(0,4); updateParentCode(${item.id}, this.value)" />
-                <div class="hint">이 반을 수강 중인 학부모만 이 코드 입력 후 차시별 안내를 열람할 수 있습니다.</div>
-              </div>
-              <div class="step-tools">
-                <button class="small-btn" type="button" aria-label="차시 감소" onclick="changeStep(${item.id}, -1)">−</button>
-                <span class="step-label">${stepText(item.step)}</span>
-                <button class="small-btn" type="button" aria-label="차시 증가" onclick="changeStep(${item.id}, 1)">+</button>
-              </div>
-              <div class="dot-editor" role="group" aria-label="${item.title} 차시 선택">
-                <button class="${item.step===0 ? 'active' : ''}" type="button" onclick="setStep(${item.id}, 0)">0</button>
-                ${Array.from({length: TOTAL}, (_, i) => `<button class="${item.step===i+1 ? 'active' : ''}" type="button" onclick="setStep(${item.id}, ${i+1})">${i+1}</button>`).join('')}
-              </div>
-              <div class="admin-section-box">
-                <h4>학부모 명단 · 연락처</h4>
-                ${renderParentRows(item)}
-                <div class="admin-inline-actions">
-                  <button class="btn-ghost" type="button" onclick="addParent(${item.id})">학부모 추가</button>
-                </div>
-              </div>
-              ${item.step > 0 ? `
-                <div class="admin-section-box">
-                  <h4>${item.step}차시 수업 안내</h4>
-                  <div class="field" style="margin-top:0;">
-                    <label for="lesson-${item.id}">오늘 수업 내용 / 과제 / 전달사항</label>
-                    <textarea id="lesson-${item.id}" placeholder="그날 수업을 마친 뒤 진행 내용, 과제, 전달사항을 입력하세요" oninput="updateCurrentLessonNote(${item.id}, this.value)">${escapeHtml(item.lessonNotes?.[item.step] || '')}</textarea>
-                    <div class="hint">입력 즉시 저장됩니다. 학부모는 4자리 코드 입력 후 이 차시 안내를 확인할 수 있습니다.</div>
-                  </div>
-                  <div class="admin-inline-actions">
-                    <button class="btn-dark" type="button" onclick="copyKakaoNotice(${item.id})">카카오 안내문 복사 + 이력 기록</button>
-                    <a class="btn-ghost" href="http://pf.kakao.com/_xfxhhZX/chat" target="_blank" rel="noopener">카카오톡 채널 열기</a>
-                  </div>
-                </div>
-              ` : `
-                <div class="admin-section-box">
-                  <h4>수업 안내 입력 준비</h4>
-                  <p class="history-empty">먼저 현재 진행 차시를 1~9 중 하나로 설정하면 그 차시에 대한 학부모 안내를 입력할 수 있습니다.</p>
-                </div>
-              `}
-              <div class="admin-section-box">
-                <h4>발송 이력</h4>
-                ${renderSendHistory(item)}
-              </div>
-            </div>
-          `).join('')}
-        </div>
-        <div class="modal-actions">
-          <button class="btn-danger" type="button" onclick="resetClasses()">기본값 복원</button>
-          <button class="btn-ghost" type="button" onclick="logoutAdmin()">관리자 로그아웃</button>
-        </div>
-      `;
-      openModal(html, firstClassId !== null ? `#title-${firstClassId}` : '.btn');
+      return;
     }
 
     function escapeHtml(str) {
