@@ -110,6 +110,14 @@ function readDraft() {
   };
 }
 
+function captureDraftIfCurrent(classId, step) {
+  if (document.getElementById('txt-now') && cmp.classId === classId && cmp.step === step) cmp.draft = readDraft();
+}
+
+function stillCurrent(panel, classId, step) {
+  return panel.isConnected && cmp.classId === classId && cmp.step === step;
+}
+
 function currentText() {
   const ctx = cmp.ctx;
   const d = readDraft();
@@ -158,11 +166,12 @@ async function runComposeAction(btn, panel) {
     const kind = btn.dataset.kind;
     const body = document.getElementById(`txt-${kind}`).value.trim();
     if (!body) { toast('저장할 멘트를 써 주세요'); return; }
-    const { error } = await sb.from('course_snippets').insert({ course_id: c.course_id, step: cmp.step, kind, body });
+    const step = cmp.step;
+    const { error } = await sb.from('course_snippets').insert({ course_id: c.course_id, step, kind, body });
     if (error) { fail(error); return; }
-    cmp.draft = readDraft();
+    captureDraftIfCurrent(c.id, step);
     toast('새 멘트로 저장했어요');
-    renderComposeTab(panel);
+    if (stillCurrent(panel, c.id, step)) renderComposeTab(panel);
   } else if (act === 'copy') {
     const text = currentText();
     try { await navigator.clipboard.writeText(text); } catch { window.prompt('아래 공지를 복사해 주세요.', text); }
@@ -180,13 +189,14 @@ async function runComposeAction(btn, panel) {
   } else if (act === 'del-photo') {
     if (!confirm('이 사진을 삭제할까요?')) return;
     const box = btn.closest('[data-photo]');
+    const step = cmp.step;
     const { error: e1 } = await sb.storage.from('lesson-photos').remove([box.dataset.path]);
     if (e1) { fail(e1, '사진을 지우지 못했어요.'); return; }
     const { error: e2 } = await sb.from('lesson_photos').delete().eq('id', Number(box.dataset.photo));
     if (e2) { fail(e2, '사진 기록을 지우지 못했어요.'); return; }
-    cmp.draft = readDraft();
+    captureDraftIfCurrent(c.id, step);
     toast('사진을 삭제했어요');
-    renderComposeTab(panel);
+    if (stillCurrent(panel, c.id, step)) renderComposeTab(panel);
   }
 }
 
@@ -202,37 +212,46 @@ async function shrink(file) {
 }
 
 async function uploadPhotos(files, panel) {
-  if (cmp.uploading || !files.length) return;
+  if (!files.length) return;
+  if (cmp.uploading) { toast('사진을 올리는 중이에요. 끝난 뒤 다시 골라 주세요.'); return; }
   const status = document.getElementById('cmp-photo-status');
   if (files.length > MAX_PHOTOS_PER_UPLOAD) {
     toast(`한 번에 ${MAX_PHOTOS_PER_UPLOAD}장까지 올릴 수 있어요. 나눠서 올려 주세요.`);
     return;
   }
   const { c } = cmp.ctx;
+  const step = cmp.step;
+  const locks = ['cmp-class', 'cmp-step'].map(id => document.getElementById(id)).filter(Boolean);
+  locks.forEach(el => { el.disabled = true; });
   cmp.uploading = true;
   let done = 0;
   const skipped = [];
   try {
-  for (const file of files) {
-    status.textContent = `${done + 1}/${files.length}장 올리는 중…`;
-    let blob;
-    try { blob = await shrink(file); } catch (e) { console.error(e); skipped.push(file.name); continue; }
-    const path = `${c.id}/${cmp.step}/${crypto.randomUUID()}.jpg`;
-    const { error: e1 } = await sb.storage.from('lesson-photos').upload(path, blob, { contentType: 'image/jpeg' });
-    if (e1) { console.error(e1); skipped.push(file.name); continue; }
-    const { error: e2 } = await sb.from('lesson_photos').insert({ class_id: c.id, step: cmp.step, path, sort_order: Date.now() % 2147483647 });
-    if (e2) {
-      console.error(e2);
-      await sb.storage.from('lesson-photos').remove([path]);
-      skipped.push(file.name);
-      continue;
+    for (const file of files) {
+      status.textContent = `${done + 1}/${files.length}장 올리는 중…`;
+      try {
+        const blob = await shrink(file);
+        const path = `${c.id}/${step}/${crypto.randomUUID()}.jpg`;
+        const { error: e1 } = await sb.storage.from('lesson-photos').upload(path, blob, { contentType: 'image/jpeg' });
+        if (e1) { console.error(e1); skipped.push(file.name); continue; }
+        const { error: e2 } = await sb.from('lesson_photos').insert({ class_id: c.id, step, path, sort_order: Date.now() % 2147483647 });
+        if (e2) {
+          console.error(e2);
+          await sb.storage.from('lesson-photos').remove([path]);
+          skipped.push(file.name);
+          continue;
+        }
+        done += 1;
+      } catch (e) {
+        console.error(e);
+        skipped.push(file.name);
+      }
     }
-    done += 1;
-  }
   } finally {
     cmp.uploading = false;
+    locks.forEach(el => { if (el.isConnected) el.disabled = false; });
   }
-  cmp.draft = readDraft();
+  captureDraftIfCurrent(c.id, step);
   toast(skipped.length ? `${done}장 올렸어요. ${skipped.length}장은 올리지 못했어요(형식 확인).` : `${done}장 올렸어요`);
-  renderComposeTab(panel);
+  if (stillCurrent(panel, c.id, step)) renderComposeTab(panel);
 }
