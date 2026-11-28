@@ -1,5 +1,5 @@
 import { sb, state, toast, fail } from './admin-common.js';
-import { escapeHtml, resizeTotal, randomParentCode, MAX_STEPS } from './logic.js';
+import { escapeHtml, resizeTotal, randomParentCode, MAX_STEPS, formatPhone } from './logic.js';
 import { renderLibraryTab } from './admin-library.js';
 import { renderComposeTab } from './admin-compose.js';
 
@@ -342,9 +342,53 @@ async function onClassSubmit(e) {
   await updateClass(id, patch, '반 정보를 저장했어요', { keepForm: false });
 }
 
-// ---------- 상담 신청 (Task 7에서 채움) ----------
+// ---------- 상담 신청 ----------
 async function renderConsultTab(panel) {
-  panel.innerHTML = '<p class="empty">상담 신청 탭은 다음 단계에서 열립니다.</p>';
+  panel.innerHTML = '<p class="empty">불러오는 중…</p>';
+  const { data, error } = await sb.from('consult_requests').select('*')
+    .order('contacted', { ascending: true }).order('created_at', { ascending: false }).limit(300);
+  if (error) {
+    fail(error, '상담 신청을 불러오지 못했어요.');
+    panel.innerHTML = '<p class="empty">상담 신청을 불러오지 못했어요. 새로고침해 주세요.</p>';
+    return;
+  }
+  const waiting = data.filter(r => !r.contacted).length;
+  panel.innerHTML = `
+    <div class="toolbar"><h2>연락 기다리는 신청 ${waiting}건</h2></div>
+    <div class="list">${data.map(r => `
+      <div class="card consult ${r.contacted ? 'done' : ''}" data-consult="${r.id}">
+        <label class="check" style="margin:0"><input type="checkbox" data-consult-toggle ${r.contacted ? 'checked' : ''} aria-label="연락 완료" /></label>
+        <div>
+          <div class="name">${escapeHtml(r.student_name)} <span class="line">· ${escapeHtml(r.school)} ${escapeHtml(r.grade)}</span></div>
+          <div class="line">어머니 <a href="tel:${escapeHtml(r.mother_phone)}">${escapeHtml(formatPhone(r.mother_phone))}</a></div>
+          <div class="line">신청 ${new Date(r.created_at).toLocaleString('ko-KR')}${r.contacted_at ? ` · 연락 완료 ${new Date(r.contacted_at).toLocaleString('ko-KR')}` : ''}</div>
+          <div class="actions"><button class="btn-danger" type="button" data-consult-delete>삭제</button></div>
+        </div>
+      </div>`).join('') || '<p class="empty">아직 상담 신청이 없어요.</p>'}</div>`;
+
+  panel.addEventListener('change', async e => {
+    const box = e.target.closest('[data-consult-toggle]');
+    if (!box) return;
+    const id = Number(box.closest('[data-consult]').dataset.consult);
+    const contacted = box.checked;
+    const { error: err } = await sb.from('consult_requests')
+      .update({ contacted, contacted_at: contacted ? new Date().toISOString() : null }).eq('id', id);
+    if (err) { box.checked = !contacted; fail(err); return; }
+    toast(contacted ? '연락 완료로 표시했어요' : '연락 대기로 되돌렸어요');
+    await refreshConsultCount();
+    renderShell();
+  });
+  panel.addEventListener('click', async e => {
+    const btn = e.target.closest('[data-consult-delete]');
+    if (!btn) return;
+    if (!confirm('이 상담 신청을 삭제할까요? 되돌릴 수 없어요.')) return;
+    const id = Number(btn.closest('[data-consult]').dataset.consult);
+    const { error: err } = await sb.from('consult_requests').delete().eq('id', id);
+    if (err) { fail(err, '삭제하지 못했어요.'); return; }
+    toast('삭제했어요');
+    await refreshConsultCount();
+    renderShell();
+  });
 }
 
 sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT') renderLogin(); });
