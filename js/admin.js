@@ -1,0 +1,318 @@
+import { sb, state, toast, fail } from './admin-common.js';
+import { escapeHtml, resizeTotal, randomParentCode, MAX_STEPS } from './logic.js';
+import { renderLibraryTab } from './admin-library.js';
+import { renderComposeTab } from './admin-compose.js';
+
+const app = document.getElementById('app');
+let newConsultCount = 0;
+const TABS = [['classes', '반 관리'], ['compose', '공지 만들기'], ['library', '공지 저장소'], ['consults', '상담 신청']];
+
+// ---------- 로그인 ----------
+function renderLogin(message = '') {
+  app.innerHTML = `
+    <div class="wrap login">
+      <h1>관리자 로그인</h1>
+      <p class="hint">범어다빈치스쿨 원장님 전용 화면입니다.</p>
+      <form id="loginForm">
+        <div class="field"><label for="email">이메일</label><input id="email" type="email" autocomplete="username" required /></div>
+        <div class="field"><label for="password">비밀번호</label><input id="password" type="password" autocomplete="current-password" required /></div>
+        <div class="error" id="loginError" ${message ? '' : 'hidden'}>${escapeHtml(message)}</div>
+        <div class="actions"><button class="btn" type="submit" id="loginBtn">로그인</button></div>
+      </form>
+    </div>`;
+  document.getElementById('loginForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = document.getElementById('loginBtn');
+    btn.disabled = true;
+    const { error } = await sb.auth.signInWithPassword({
+      email: document.getElementById('email').value.trim(),
+      password: document.getElementById('password').value
+    });
+    btn.disabled = false;
+    if (error) {
+      const el = document.getElementById('loginError');
+      el.hidden = false;
+      el.textContent = '이메일 또는 비밀번호가 맞지 않아요.';
+      return;
+    }
+    boot();
+  });
+}
+
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { renderLogin(); return; }
+  const { data: ok, error } = await sb.rpc('is_admin');
+  if (error || !ok) {
+    await sb.auth.signOut();
+    renderLogin('관리자로 등록된 계정이 아니에요.');
+    return;
+  }
+  await refreshConsultCount();
+  renderShell();
+}
+
+export async function refreshConsultCount() {
+  const { count } = await sb.from('consult_requests').select('id', { count: 'exact', head: true }).eq('contacted', false);
+  newConsultCount = count || 0;
+}
+
+// ---------- 틀 ----------
+export function renderShell() {
+  app.innerHTML = `
+    <header class="top">
+      <div class="wrap">
+        <div class="top-row">
+          <h1>범어다빈치스쿨 관리자</h1>
+          <div class="top-actions">
+            <a class="btn-ghost" href="/" target="_blank" rel="noopener">홈페이지 보기</a>
+            <button class="btn-ghost" type="button" id="logoutBtn">로그아웃</button>
+          </div>
+        </div>
+        <nav class="tabs">${TABS.map(([key, label]) => `
+          <button class="tab ${state.tab === key ? 'active' : ''}" type="button" data-tab="${key}">${label}${key === 'consults' && newConsultCount ? `<span class="count">${newConsultCount}</span>` : ''}</button>`).join('')}
+        </nav>
+      </div>
+    </header>
+    <main class="wrap" id="panel"></main>`;
+  document.getElementById('logoutBtn').addEventListener('click', async () => { await sb.auth.signOut(); renderLogin(); });
+  app.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.tab; renderShell(); }));
+  const panel = document.getElementById('panel');
+  const render = { classes: renderClassesTab, compose: renderComposeTab, library: renderLibraryTab, consults: renderConsultTab }[state.tab];
+  render(panel);
+}
+
+// ---------- 반 관리 ----------
+async function renderClassesTab(panel) {
+  panel.innerHTML = '<p class="empty">불러오는 중…</p>';
+  const [cls, crs, con] = await Promise.all([
+    sb.from('classes').select('*').order('sort_order').order('id'),
+    sb.from('courses').select('*').order('name'),
+    sb.from('photo_consents').select('*').order('created_at')
+  ]);
+  if (cls.error || crs.error || con.error) {
+    fail(cls.error || crs.error || con.error, '반 목록을 불러오지 못했어요.');
+    panel.innerHTML = '<p class="empty">반 목록을 불러오지 못했어요. 새로고침해 주세요.</p>';
+    return;
+  }
+  state.classes = cls.data;
+  state.courses = crs.data;
+  state.consents = con.data;
+  panel.innerHTML = `
+    <div class="toolbar"><h2>반 ${state.classes.length}개</h2><button class="btn" type="button" data-act="add">새 반 추가</button></div>
+    <div class="list">${state.classes.map(classCardHtml).join('') || '<p class="empty">아직 반이 없어요. 새 반을 추가해 주세요.</p>'}</div>`;
+  panel.addEventListener('click', onClassClick);
+  panel.addEventListener('submit', onClassSubmit);
+}
+
+function field(id, key, label, value, attrs = '') {
+  return `<div class="field"><label for="${key}-${id}">${label}</label><input id="${key}-${id}" name="${key}" value="${escapeHtml(value ?? '')}" ${attrs} /></div>`;
+}
+
+function classCardHtml(c) {
+  const note = c.current_step > 0 ? (c.lesson_notes?.[String(c.current_step)] ?? '') : '';
+  let steps = `<button class="step-btn ${c.current_step === 0 ? 'active' : ''}" type="button" data-act="step" data-step="0">개강 전</button>`;
+  for (let i = 1; i <= c.total_steps; i++) {
+    steps += `<button class="step-btn ${c.current_step === i ? 'active' : ''}" type="button" data-act="step" data-step="${i}">${i}</button>`;
+  }
+  const courseOptions = `<option value="">(과정 없음)</option>` + state.courses.map(co =>
+    `<option value="${co.id}" ${co.id === c.course_id ? 'selected' : ''}>${escapeHtml(co.name)}</option>`).join('');
+  return `
+  <article class="card class-card" data-id="${c.id}">
+    <h3>${escapeHtml(c.title || '제목 없음')}</h3>
+    <p class="meta">${escapeHtml(c.day)} ${escapeHtml(c.time)} · ${c.is_visible ? '홈페이지에 보임' : '숨김'}</p>
+
+    <div class="box">
+      <h4>진도</h4>
+      <div class="steps">${steps}</div>
+      <div class="total-row">
+        <button class="round" type="button" data-act="total" data-delta="-1" aria-label="전체 차시 하나 줄이기">−</button>
+        <strong>전체 ${c.total_steps}차시</strong>
+        <button class="round" type="button" data-act="total" data-delta="1" aria-label="전체 차시 하나 늘리기">+</button>
+      </div>
+      <div class="field">
+        <label for="note-${c.id}">${c.current_step > 0 ? `${c.current_step}차시 안내 직접 고치기 (보통은 [공지 만들기]에서 자동 저장)` : '개강 전에는 차시 안내가 없어요'}</label>
+        <textarea id="note-${c.id}" ${c.current_step > 0 ? '' : 'disabled'}>${escapeHtml(note)}</textarea>
+      </div>
+      <div class="actions">
+        <button class="btn" type="button" data-act="note" ${c.current_step > 0 ? '' : 'disabled'}>안내 저장</button>
+        <button class="btn-ghost" type="button" data-act="unlock">코드 잠금 풀기</button>
+      </div>
+    </div>
+
+    ${consentBoxHtml(c)}
+
+    <form class="box" data-form>
+      <h4>반 정보</h4>
+      <div class="grid3">
+        ${field(c.id, 'day', '요일', c.day)}
+        ${field(c.id, 'time', '시간', c.time)}
+        ${field(c.id, 'type', '구분', c.type)}
+      </div>
+      ${field(c.id, 'title', '책·반 제목', c.title)}
+      ${field(c.id, 'subtitle', '반 소개 한 줄', c.subtitle)}
+      <div class="field"><label for="curriculum-${c.id}">커리큘럼 (한 줄에 하나)</label><textarea id="curriculum-${c.id}" name="curriculum">${escapeHtml((c.curriculum || []).join('\n'))}</textarea></div>
+      <div class="grid2">
+        <div class="field"><label for="course-${c.id}">공지 저장소 과정</label><select id="course-${c.id}" name="course_id">${courseOptions}</select></div>
+        ${field(c.id, 'fee_every', '수업료 안내 주기 (몇 차시마다, 비우면 없음)', c.fee_every ?? '', 'inputmode="numeric"')}
+      </div>
+      <div class="grid3">
+        ${field(c.id, 'capacity', '정원 (비우면 표시 안 함)', c.capacity ?? '', 'inputmode="numeric"')}
+        ${field(c.id, 'enrolled', '현재 인원', c.enrolled, 'inputmode="numeric"')}
+        ${field(c.id, 'parent_code', '학부모 코드 (숫자 4자리)', c.parent_code, 'inputmode="numeric" maxlength="4"')}
+      </div>
+      <div class="grid2">
+        ${field(c.id, 'sort_order', '보이는 순서 (작을수록 위)', c.sort_order, 'inputmode="numeric"')}
+        <label class="check"><input type="checkbox" name="is_visible" ${c.is_visible ? 'checked' : ''} /> 홈페이지에 보이기</label>
+      </div>
+      <div class="error" data-form-error hidden></div>
+      <div class="actions">
+        <button class="btn" type="submit">반 정보 저장</button>
+        <button class="btn-danger" type="button" data-act="delete">이 반 삭제</button>
+      </div>
+    </form>
+  </article>`;
+}
+
+function consentBoxHtml(c) {
+  const list = (state.consents || []).filter(x => x.class_id === c.id);
+  return `
+    <div class="box">
+      <h4>사진·안내 공개 동의 ${list.length}명</h4>
+      <p class="hint">학부모가 처음 코드를 넣을 때 학생 이름과 함께 동의한 기록이에요. 명단에 없는 학생은 얼굴이 나오지 않게 찍어 주세요.</p>
+      ${list.map(x => `
+        <div class="actions" style="align-items:center;justify-content:space-between" data-consent="${x.id}">
+          <span><strong>${escapeHtml(x.student_name)}</strong> · ${new Date(x.created_at).toLocaleDateString('ko-KR')}</span>
+          <button class="btn-danger" type="button" data-act="consent-del">기록 지우기</button>
+        </div>`).join('') || '<p class="hint">아직 동의한 학부모가 없어요.</p>'}
+    </div>`;
+}
+
+function replaceCard(updated) {
+  state.classes = state.classes.map(c => (c.id === updated.id ? updated : c));
+  const el = document.querySelector(`.class-card[data-id="${updated.id}"]`);
+  if (el) el.outerHTML = classCardHtml(updated);
+}
+
+async function updateClass(id, patch, okMsg = '저장했어요') {
+  const { data, error } = await sb.from('classes').update(patch).eq('id', id).select().single();
+  if (error) { fail(error); return null; }
+  replaceCard(data);
+  toast(okMsg);
+  return data;
+}
+
+function readForm(form, id) {
+  const v = name => form.elements[name].value.trim();
+  const optionalInt = (name, min, max) => {
+    const s = v(name);
+    if (s === '') return { ok: true, value: null };
+    const n = Number(s);
+    return /^\d+$/.test(s) && n >= min && n <= max ? { ok: true, value: n } : { ok: false };
+  };
+  const capacity = optionalInt('capacity', 0, 999);
+  const fee = optionalInt('fee_every', 1, MAX_STEPS);
+  const enrolledStr = v('enrolled');
+  const sortStr = v('sort_order');
+  const code = v('parent_code');
+  if (!capacity.ok) return { error: '정원은 숫자로 쓰거나 비워 주세요.' };
+  if (!fee.ok) return { error: `수업료 안내 주기는 1~${MAX_STEPS} 사이 숫자로 쓰거나 비워 주세요.` };
+  if (!/^\d+$/.test(enrolledStr)) return { error: '현재 인원은 숫자로 써 주세요.' };
+  if (!/^-?\d+$/.test(sortStr)) return { error: '보이는 순서는 숫자로 써 주세요.' };
+  if (!/^\d{4}$/.test(code)) return { error: '학부모 코드는 숫자 4자리여야 해요.' };
+  if (state.classes.some(c => c.parent_code === code && c.id !== id)) {
+    return { error: '다른 반과 같은 학부모 코드예요. 다른 숫자로 바꿔 주세요.' };
+  }
+  const courseVal = form.elements.course_id.value;
+  return {
+    patch: {
+      day: v('day'), time: v('time'), type: v('type'), title: v('title'), subtitle: v('subtitle'),
+      curriculum: form.elements.curriculum.value.split('\n').map(s => s.trim()).filter(Boolean),
+      course_id: courseVal === '' ? null : Number(courseVal),
+      fee_every: fee.value, capacity: capacity.value, enrolled: Number(enrolledStr),
+      parent_code: code, sort_order: Number(sortStr), is_visible: form.elements.is_visible.checked
+    }
+  };
+}
+
+async function addClass() {
+  const used = new Set(state.classes.map(c => c.parent_code));
+  const minOrder = state.classes.length ? Math.min(...state.classes.map(c => c.sort_order)) : 1;
+  const { error } = await sb.from('classes').insert({
+    day: '요일', time: '시간', type: '탐구반', title: '새 반 제목', subtitle: '반 소개를 입력해 주세요.',
+    curriculum: [], total_steps: 9, current_step: 0, capacity: null, enrolled: 0, fee_every: 4,
+    is_visible: false, sort_order: minOrder - 1, parent_code: randomParentCode(used)
+  });
+  if (error) { fail(error, '반을 추가하지 못했어요.'); return; }
+  toast('새 반을 맨 위에 숨김 상태로 추가했어요. 내용을 채우고 "홈페이지에 보이기"를 켜 주세요.');
+  renderShell();
+}
+
+async function deleteClass(c) {
+  if (!confirm(`"${c.title}" 반을 삭제할까요? 차시 안내·보낸 공지·수업 사진도 함께 지워지고 되돌릴 수 없어요.\n잠시 내리기만 하려면 "홈페이지에 보이기"를 끄세요.`)) return;
+  const { data: photos, error: e1 } = await sb.from('lesson_photos').select('path').eq('class_id', c.id);
+  if (e1) { fail(e1, '삭제하지 못했어요.'); return; }
+  if (photos.length) {
+    const { error: e2 } = await sb.storage.from('lesson-photos').remove(photos.map(p => p.path));
+    if (e2) { fail(e2, '사진을 지우지 못해 삭제를 멈췄어요.'); return; }
+  }
+  const { error } = await sb.from('classes').delete().eq('id', c.id);
+  if (error) { fail(error, '삭제하지 못했어요.'); return; }
+  toast('삭제했어요');
+  renderShell();
+}
+
+async function onClassClick(e) {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const act = btn.dataset.act;
+  if (act === 'add') { addClass(); return; }
+  const card = btn.closest('.class-card');
+  if (!card) return;
+  const c = state.classes.find(x => String(x.id) === card.dataset.id);
+  if (!c) return;
+  if (act === 'step') {
+    await updateClass(c.id, { current_step: Number(btn.dataset.step) }, '진도를 바꿨어요');
+  } else if (act === 'total') {
+    const next = resizeTotal(c.current_step, c.total_steps, Number(btn.dataset.delta));
+    if (next.total === c.total_steps) { toast(`전체 차시는 1~${MAX_STEPS} 사이예요`); return; }
+    await updateClass(c.id, { total_steps: next.total, current_step: next.current }, `전체 ${next.total}차시로 바꿨어요`);
+  } else if (act === 'note') {
+    const text = document.getElementById(`note-${c.id}`).value;
+    await updateClass(c.id, { lesson_notes: { ...(c.lesson_notes || {}), [String(c.current_step)]: text } }, '차시 안내를 저장했어요');
+  } else if (act === 'unlock') {
+    const { error } = await sb.rpc('reset_code_attempts', { p_class_id: c.id });
+    if (error) { fail(error, '잠금을 풀지 못했어요.'); return; }
+    toast('이 반 코드 잠금을 풀었어요');
+  } else if (act === 'consent-del') {
+    if (!confirm('이 동의 기록을 지울까요? (동의 철회 요청을 받았을 때 사용)\n그 학부모 휴대폰에서는 다음에 다시 동의를 물어요.')) return;
+    const id = Number(btn.closest('[data-consent]').dataset.consent);
+    const { error } = await sb.from('photo_consents').delete().eq('id', id);
+    if (error) { fail(error, '지우지 못했어요.'); return; }
+    state.consents = state.consents.filter(x => x.id !== id);
+    replaceCard(c);
+    toast('동의 기록을 지웠어요');
+  } else if (act === 'delete') {
+    deleteClass(c);
+  }
+}
+
+async function onClassSubmit(e) {
+  const form = e.target.closest('[data-form]');
+  if (!form) return;
+  e.preventDefault();
+  const id = Number(form.closest('.class-card').dataset.id);
+  const { patch, error } = readForm(form, id);
+  const errEl = form.querySelector('[data-form-error]');
+  if (error) { errEl.hidden = false; errEl.textContent = error; return; }
+  errEl.hidden = true;
+  await updateClass(id, patch, '반 정보를 저장했어요');
+}
+
+// ---------- 상담 신청 (Task 7에서 채움) ----------
+async function renderConsultTab(panel) {
+  panel.innerHTML = '<p class="empty">상담 신청 탭은 다음 단계에서 열립니다.</p>';
+}
+
+sb.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT') renderLogin(); });
+boot();
