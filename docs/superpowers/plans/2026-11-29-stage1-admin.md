@@ -25,6 +25,7 @@
 - 공지 꼴: `{M월 D일} #{N}차시` / 빈 줄 / `{이번 시간} {다음 시간}` / `▪️준비물: …` / 체크한 수강 안내문 한 줄씩.
 - 수업료 안내(`notice_blocks.is_fee`)는 반의 `fee_every`로 나누어떨어지는 차시에 자동 체크.
 - 사진: 한 번에 최대 10장, 긴 변 1600px JPEG(품질 0.82), 비공개 보관함 `lesson-photos`, 학부모용 임시 주소 1시간.
+- 초상권 동의: 처음 코드 입력 때 학생 이름 + 동의 체크 필수, Edge Function이 서버에서 확인(`consent_required`), 기록 `photo_consents`, 동의 버전 `2026-11-29`.
 - 문구 말투: 학부모 화면 "~습니다/~해 주세요", 관리자 화면 짧게 "저장했어요".
 - 마우스 올림(hover)으로만 보이는 정보 금지(태블릿).
 - Windows: `python3` 없음 → `python -X utf8`. Bash heredoc에 역슬래시 넣지 말 것.
@@ -513,6 +514,18 @@ create policy lesson_photos_admin_insert on storage.objects
   for insert to authenticated with check (bucket_id = 'lesson-photos' and public.is_admin());
 create policy lesson_photos_admin_delete on storage.objects
   for delete to authenticated using (bucket_id = 'lesson-photos' and public.is_admin());
+
+create table public.photo_consents (
+  id bigint generated always as identity primary key,
+  class_id bigint not null references public.classes(id) on delete cascade,
+  student_name text not null check (char_length(student_name) between 1 and 30),
+  consent_version text not null,
+  created_at timestamptz not null default now(),
+  unique (class_id, student_name, consent_version)
+);
+alter table public.photo_consents enable row level security;
+create policy consents_admin_all on public.photo_consents for all to authenticated using (public.is_admin()) with check (public.is_admin());
+revoke all on public.photo_consents from anon;
 ```
 
 - [ ] **Step 4: `supabase/migrations/20261129000004_seed.sql`** (지금 사이트 5개 반 그대로, 코드 1201~1205, 정원 비움, 과정은 반 제목으로, 수업료 4차시마다, 수업료 안내 틀은 계좌 없이)
@@ -600,7 +613,7 @@ async function assertNoRows(path) {
   assert.ok(!res.ok || (Array.isArray(body) && body.length === 0), `${path}: ${JSON.stringify(body)}`);
 }
 
-for (const t of ['classes', 'consult_requests', 'courses', 'course_snippets', 'notice_blocks', 'sent_notices', 'lesson_photos', 'code_attempts', 'admins']) {
+for (const t of ['classes', 'consult_requests', 'courses', 'course_snippets', 'notice_blocks', 'sent_notices', 'lesson_photos', 'code_attempts', 'admins', 'photo_consents']) {
   test(`anon은 ${t}를 못 읽는다`, () => assertNoRows(`${t}?select=*`));
 }
 
@@ -884,13 +897,14 @@ git commit -m "style: 진한 민트 테마와 Pretendard 글꼴"
 
 **Interfaces:**
 - Consumes: RPC `list_public_classes`, `get_lesson_notes`; 표 `lesson_photos`, `classes(total_steps)`; 보관함 `lesson-photos`; `js/logic.js`
-- Produces: Edge Function `POST /functions/v1/lesson-guide` body `{class_id: number, code: string}` → `{status:'ok', notes: {[step]: string}, photos: {[step]: string[]}}` | `{status:'wrong'|'locked'}` | 500 `{status:'error'}`; 전역 `window.openInquiry()`, `window.closeModal()`
+- Produces: Edge Function `POST /functions/v1/lesson-guide` body `{class_id: number, code: string, consent?: {student_name: string, agreed: true, version: string}}` → `{status:'ok', notes: {[step]: string}, photos: {[step]: string[]}}` | `{status:'wrong'|'locked'}` | `{status:'consent_required', version}` | 500 `{status:'error'}`. 동의 버전 상수 `CONSENT_VERSION = '2026-11-29'`(함수와 `public.js` 같은 값). 전역 `window.openInquiry()`, `window.closeModal()`
 
 - [ ] **Step 1: `supabase/functions/lesson-guide/index.ts`**
 
 ```ts
 import { createClient } from 'npm:@supabase/supabase-js@2.49.4';
 
+const CONSENT_VERSION = '2026-11-29';
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -902,11 +916,15 @@ const json = (body: unknown, status = 200) =>
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return json({ status: 'wrong' }, 405);
-  let input: { class_id?: unknown; code?: unknown };
+  let input: { class_id?: unknown; code?: unknown; consent?: { student_name?: unknown; agreed?: unknown; version?: unknown } };
   try { input = await req.json(); } catch { return json({ status: 'wrong' }, 400); }
   const classId = Number(input?.class_id);
   const code = String(input?.code ?? '');
   if (!Number.isInteger(classId) || !/^\d{4}$/.test(code)) return json({ status: 'wrong' });
+  const studentName = String(input?.consent?.student_name ?? '').trim();
+  const agreed = input?.consent?.agreed === true
+    && input?.consent?.version === CONSENT_VERSION
+    && studentName.length >= 1 && studentName.length <= 30;
 
   const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
     auth: { persistSession: false }
@@ -914,6 +932,13 @@ Deno.serve(async (req) => {
   const { data: result, error } = await sb.rpc('get_lesson_notes', { p_class_id: classId, p_code: code });
   if (error) { console.error(error); return json({ status: 'error' }, 500); }
   if (result?.status !== 'ok') return json({ status: result?.status ?? 'wrong' });
+
+  if (!agreed) return json({ status: 'consent_required', version: CONSENT_VERSION });
+  const { error: ec } = await sb.from('photo_consents').upsert(
+    { class_id: classId, student_name: studentName, consent_version: CONSENT_VERSION },
+    { onConflict: 'class_id,student_name,consent_version', ignoreDuplicates: true }
+  );
+  if (ec) { console.error(ec); return json({ status: 'error' }, 500); }
 
   const { data: cls, error: e1 } = await sb.from('classes').select('total_steps').eq('id', classId).single();
   if (e1) { console.error(e1); return json({ status: 'error' }, 500); }
@@ -955,13 +980,20 @@ const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSessio
 const ACCESS_KEY = 'beomeo_davinci_parent_access';
 const PHONE_LINK = 'tel:+821086910594';
 const KAKAO_LINK = 'http://pf.kakao.com/_xfxhhZX/chat';
+const CONSENT_VERSION = '2026-11-29';
+const CONSENT_TEXT = '수업 중 촬영한 사진과 수업 안내를 이 반 학부모에게만 공개하는 것에 동의합니다. 사진과 안내를 외부로 퍼뜨리지 않겠습니다.';
 
 let classes = [];
 let lastFocus = null;
 let pending = null;
 
+// 저장 꼴: { [classId]: { code, name, version } } — 옛 꼴(문자열)이나 버전이 다르면 없는 것으로 본다
 function readAccess() {
   try { return JSON.parse(localStorage.getItem(ACCESS_KEY)) || {}; } catch { return {}; }
+}
+function savedAccess(classId) {
+  const a = readAccess()[classId];
+  return a && typeof a === 'object' && a.version === CONSENT_VERSION && /^\d{4}$/.test(a.code) && a.name ? a : null;
 }
 function writeAccess(map) {
   try { localStorage.setItem(ACCESS_KEY, JSON.stringify(map)); } catch { /* 저장이 막힌 브라우저 */ }
@@ -1022,20 +1054,25 @@ async function loadClasses() {
   renderCourses();
 }
 
-async function fetchGuide(classId, code) {
-  const { data, error } = await sb.functions.invoke('lesson-guide', { body: { class_id: classId, code } });
+async function fetchGuide(classId, code, name) {
+  const { data, error } = await sb.functions.invoke('lesson-guide', {
+    body: { class_id: classId, code, consent: { student_name: name, agreed: true, version: CONSENT_VERSION } }
+  });
   if (error) throw error;
   return data; // {status, notes?, photos?}
 }
 
 async function requestGuide(classId, step) {
-  const access = readAccess();
-  const saved = access[classId];
+  const saved = savedAccess(classId);
   if (saved) {
     try {
-      const res = await fetchGuide(classId, saved);
+      const res = await fetchGuide(classId, saved.code, saved.name);
       if (res.status === 'ok') { openDotInfo(classId, step, res); return; }
-      if (res.status === 'wrong') { delete access[classId]; writeAccess(access); }
+      if (res.status === 'wrong' || res.status === 'consent_required') {
+        const access = readAccess();
+        delete access[classId];
+        writeAccess(access);
+      }
     } catch (e) { console.error(e); }
   }
   pending = { classId, step };
@@ -1046,12 +1083,25 @@ function openParentCodePrompt(classId, step) {
   const item = classes.find(c => c.id === classId);
   openModal(`
     <h2 id="modalTitle" class="modal-title">학부모 전용 차시 안내</h2>
-    <p id="modalSub" class="modal-sub">${escapeHtml(item.title)} · ${step}차시 안내와 수업 사진은 해당 반 학부모만 볼 수 있습니다. 학원에서 받은 4자리 숫자 코드를 입력해 주세요.</p>
+    <p id="modalSub" class="modal-sub">${escapeHtml(item.title)} · ${step}차시 안내와 수업 사진은 해당 반 학부모만 볼 수 있습니다. 학원에서 받은 4자리 숫자 코드와 학생 이름을 입력하고 아래 내용에 동의해 주세요. 이 휴대폰에서는 처음 한 번만 입력합니다.</p>
     <div class="field">
       <label for="parentCodeInput">4자리 열람 코드</label>
       <input id="parentCodeInput" inputmode="numeric" maxlength="4" placeholder="숫자 4자리" autocomplete="off" />
-      <div id="parentCodeError" class="error" hidden></div>
     </div>
+    <div class="field">
+      <label for="studentNameInput">학생 이름</label>
+      <input id="studentNameInput" maxlength="30" placeholder="홍길동" autocomplete="off" />
+    </div>
+    <div class="modal-box">
+      <h3>사진·안내 공개 동의 (필수)</h3>
+      <p>${escapeHtml(CONSENT_TEXT)}</p>
+      <label style="display:flex;gap:10px;align-items:flex-start;margin-top:10px;font-weight:800;font-size:15px">
+        <input type="checkbox" id="consentCheck" style="width:22px;height:22px;accent-color:var(--primary);flex:0 0 auto;margin-top:2px" />
+        <span>위 내용에 동의합니다.</span>
+      </label>
+      <p class="hint">동의를 철회하시려면 학원으로 연락해 주세요.</p>
+    </div>
+    <div id="parentCodeError" class="error" hidden></div>
     <div class="modal-actions">
       <button class="btn" type="button" id="parentCodeSubmit">확인</button>
       <button class="btn-ghost" type="button" data-close>닫기</button>
@@ -1068,15 +1118,20 @@ async function submitParentCode() {
   const error = document.getElementById('parentCodeError');
   const button = document.getElementById('parentCodeSubmit');
   const code = (input.value || '').replace(/\D/g, '');
+  const name = (document.getElementById('studentNameInput').value || '').trim();
+  const agreed = document.getElementById('consentCheck').checked;
   const show = msg => { error.hidden = false; error.textContent = msg; };
   if (!/^\d{4}$/.test(code)) { show('숫자 4자리를 정확히 입력해 주세요.'); return; }
+  if (!name || name.length > 30) { show('학생 이름을 입력해 주세요.'); return; }
+  if (!agreed) { show('사진·안내 공개에 동의해 주셔야 볼 수 있습니다.'); return; }
   button.disabled = true;
   try {
-    const res = await fetchGuide(pending.classId, code);
+    const res = await fetchGuide(pending.classId, code, name);
     if (res.status === 'locked') { show('틀린 입력이 많아 잠시 잠겼습니다. 1시간 뒤에 다시 시도하시거나 학원으로 문의해 주세요.'); return; }
+    if (res.status === 'consent_required') { show('동의 문구가 바뀌었습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.'); return; }
     if (res.status !== 'ok') { show('열람 코드가 올바르지 않습니다.'); return; }
     const access = readAccess();
-    access[pending.classId] = code;
+    access[pending.classId] = { code, name, version: CONSENT_VERSION };
     writeAccess(access);
     const target = pending;
     pending = null;
@@ -1214,7 +1269,8 @@ loadClasses();
 - [ ] **Step 6: 테스트** — `node --test tests/` → PASS
 - [ ] **Step 7: 미리보기 확인**
   - 반 카드 5개(DB 순서), 차시 버튼 9개, 정원 비어 배지 없음, 진한 글씨.
-  - 1번 반 3차시 → 코드 창 → `0000` → "열람 코드가 올바르지 않습니다." → `1201` → 안내 창(사진 없음).
+  - 1번 반 3차시 → 코드 창(코드·학생 이름·동의 체크) → 체크 없이 확인 → "동의해 주셔야" 문구 → `0000`+이름+체크 → "열람 코드가 올바르지 않습니다." → `1201`+이름 `연결 테스트`+체크 → 안내 창(사진 없음). 창을 닫고 2차시 → 다시 묻지 않고 바로 열림.
+  - 함수에 동의 없이 맞는 코드 → `consent_required`: Step 3 명령에서 `code:'1201'`로 바꿔 실행 → `{"status":"consent_required",...}`.
   - 상담 신청: 빈 칸 제출 → 네 칸 빨간 안내. 정상 입력(학생 이름 `연결 테스트`) → 접수 문구(이 건은 Task 7에서 삭제).
   - 콘솔 에러 없음.
 - [ ] **Step 8: Commit**
@@ -1231,7 +1287,7 @@ git commit -m "feat: 학부모 안내·사진 함수(lesson-guide)와 공개 페
 **Files:** Create `admin.html`, `js/admin-common.js`, `js/admin.js`, 임시 `js/admin-library.js`, 임시 `js/admin-compose.js`
 
 **Interfaces:**
-- Produces `js/admin-common.js`: `export const sb` (supabase client, 세션 유지), `export function toast(msg: string)`, `export function fail(error, msg?: string)`, `export const state = { classes: [], courses: [], tab: 'classes' }`
+- Produces `js/admin-common.js`: `export const sb` (supabase client, 세션 유지), `export function toast(msg: string)`, `export function fail(error, msg?: string)`, `export const state = { classes: [], courses: [], consents: [], tab: 'classes' }`
 - Produces `js/admin-library.js`: `export async function renderLibraryTab(panel: HTMLElement)`
 - Produces `js/admin-compose.js`: `export async function renderComposeTab(panel: HTMLElement)`
 - `js/admin.js`: `renderShell()`는 `state.tab`에 따라 `renderClassesTab | renderComposeTab | renderLibraryTab | renderConsultTab`을 `panel`과 함께 부른다. 각 탭 모듈은 자기 이벤트를 `panel` 안에서만 처리한다(패널은 탭을 바꿀 때마다 새로 만듦 → 이벤트 중복 없음).
@@ -1314,7 +1370,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 export const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-export const state = { classes: [], courses: [], tab: 'classes' };
+export const state = { classes: [], courses: [], consents: [], tab: 'classes' };
 
 export function toast(msg) {
   const el = document.getElementById('toast');
@@ -1435,17 +1491,19 @@ export function renderShell() {
 // ---------- 반 관리 ----------
 async function renderClassesTab(panel) {
   panel.innerHTML = '<p class="empty">불러오는 중…</p>';
-  const [cls, crs] = await Promise.all([
+  const [cls, crs, con] = await Promise.all([
     sb.from('classes').select('*').order('sort_order').order('id'),
-    sb.from('courses').select('*').order('name')
+    sb.from('courses').select('*').order('name'),
+    sb.from('photo_consents').select('*').order('created_at')
   ]);
-  if (cls.error || crs.error) {
-    fail(cls.error || crs.error, '반 목록을 불러오지 못했어요.');
+  if (cls.error || crs.error || con.error) {
+    fail(cls.error || crs.error || con.error, '반 목록을 불러오지 못했어요.');
     panel.innerHTML = '<p class="empty">반 목록을 불러오지 못했어요. 새로고침해 주세요.</p>';
     return;
   }
   state.classes = cls.data;
   state.courses = crs.data;
+  state.consents = con.data;
   panel.innerHTML = `
     <div class="toolbar"><h2>반 ${state.classes.length}개</h2><button class="btn" type="button" data-act="add">새 반 추가</button></div>
     <div class="list">${state.classes.map(classCardHtml).join('') || '<p class="empty">아직 반이 없어요. 새 반을 추가해 주세요.</p>'}</div>`;
@@ -1488,6 +1546,8 @@ function classCardHtml(c) {
       </div>
     </div>
 
+    ${consentBoxHtml(c)}
+
     <form class="box" data-form>
       <h4>반 정보</h4>
       <div class="grid3">
@@ -1518,6 +1578,20 @@ function classCardHtml(c) {
       </div>
     </form>
   </article>`;
+}
+
+function consentBoxHtml(c) {
+  const list = (state.consents || []).filter(x => x.class_id === c.id);
+  return `
+    <div class="box">
+      <h4>사진·안내 공개 동의 ${list.length}명</h4>
+      <p class="hint">학부모가 처음 코드를 넣을 때 학생 이름과 함께 동의한 기록이에요. 명단에 없는 학생은 얼굴이 나오지 않게 찍어 주세요.</p>
+      ${list.map(x => `
+        <div class="actions" style="align-items:center;justify-content:space-between" data-consent="${x.id}">
+          <span><strong>${escapeHtml(x.student_name)}</strong> · ${new Date(x.created_at).toLocaleDateString('ko-KR')}</span>
+          <button class="btn-danger" type="button" data-act="consent-del">기록 지우기</button>
+        </div>`).join('') || '<p class="hint">아직 동의한 학부모가 없어요.</p>'}
+    </div>`;
 }
 
 function replaceCard(updated) {
@@ -1616,6 +1690,14 @@ async function onClassClick(e) {
     const { error } = await sb.rpc('reset_code_attempts', { p_class_id: c.id });
     if (error) { fail(error, '잠금을 풀지 못했어요.'); return; }
     toast('이 반 코드 잠금을 풀었어요');
+  } else if (act === 'consent-del') {
+    if (!confirm('이 동의 기록을 지울까요? (동의 철회 요청을 받았을 때 사용)\n그 학부모 휴대폰에서는 다음에 다시 동의를 물어요.')) return;
+    const id = Number(btn.closest('[data-consent]').dataset.consent);
+    const { error } = await sb.from('photo_consents').delete().eq('id', id);
+    if (error) { fail(error, '지우지 못했어요.'); return; }
+    state.consents = state.consents.filter(x => x.id !== id);
+    replaceCard(c);
+    toast('동의 기록을 지웠어요');
   } else if (act === 'delete') {
     deleteClass(c);
   }
@@ -1652,6 +1734,7 @@ boot();
   - 정원 8·인원 6 → 공개 "2자리 남음", 인원 8 → "마감", 정원 비움 → 배지 없음.
   - 같은 학부모 코드 → 오류, 저장 안 됨.
   - 새 반 추가(숨김) → 공개 페이지에 없음 → 삭제.
+  - 1번 반 카드 "사진·안내 공개 동의 1명 · 연결 테스트"(Task 5에서 넣은 것) → [기록 지우기] → 0명.
   - **잠금 확인**: 새 반 하나 추가 → "홈페이지에 보이기" 켜고 저장 → 그 반 id로 아래를 21번 실행되게 돌림 → 마지막 응답 `locked` → [코드 잠금 풀기] → 맞는 코드로 `ok` → 그 반 삭제.
 
 ```bash
@@ -2216,5 +2299,5 @@ git push origin main
 
 ## 자기 점검 (작성자)
 
-- 설계서 대응: 반 관리·진도·전체 차시 규칙(T2 트리거, T1 `resizeTotal`, T6), 정원 배지(T1·T5·T6), 코드 비공개·입력 횟수 제한·잠금 풀기(T2·T3·T5·T6), 상담 4칸·스팸(T1·T2·T5·T7), 공지 저장소(T2·T8), 공지 만들기·수업료 자동 체크·보낸 공지 기록·학부모 안내 연동(T1·T9), 사진 비공개·학부모만·1시간 주소·반 삭제 시 파일 삭제(T2·T5·T6·T9), 원장 단일 계정·가입 끔(T3), 진한 민트·Pretendard(T4·T6 admin.html), 브랜치→미리보기→main(T10), 공개 저장소에 계좌 없음(T2 Step 5, T8 Step 2).
+- 설계서 대응: 반 관리·진도·전체 차시 규칙(T2 트리거, T1 `resizeTotal`, T6), 정원 배지(T1·T5·T6), 코드 비공개·입력 횟수 제한·잠금 풀기(T2·T3·T5·T6), 상담 4칸·스팸(T1·T2·T5·T7), 공지 저장소(T2·T8), 공지 만들기·수업료 자동 체크·보낸 공지 기록·학부모 안내 연동(T1·T9), 사진 비공개·학부모만·1시간 주소·반 삭제 시 파일 삭제(T2·T5·T6·T9), 초상권 동의(T2 표, T3 테스트, T5 함수·코드 창, T6 명단·지우기), 원장 단일 계정·가입 끔(T3), 진한 민트·Pretendard(T4·T6 admin.html), 브랜치→미리보기→main(T10), 공개 저장소에 계좌 없음(T2 Step 5, T8 Step 2).
 - 이름 일치: `get_lesson_notes` 반환 `{status, notes}`(T2) ↔ Edge Function(T5) ↔ rls 테스트(T3). `lesson-guide` 반환 `{status, notes, photos}`(T5) ↔ `public.js`. `renderLibraryTab(panel)`/`renderComposeTab(panel)`(T6 임시 ↔ T8·T9). `state`, `sb`, `toast`, `fail`(T6 `admin-common.js`) ↔ T7·T8·T9. `formatPhone`(T1) ↔ T7.
