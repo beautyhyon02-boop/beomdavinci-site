@@ -1,0 +1,259 @@
+import { sb, toast, fail } from './admin-common.js';
+import { escapeHtml, koreanDate, feeDue, composeNotice, fitSize, MAX_PHOTOS_PER_UPLOAD } from './logic.js';
+
+const KINDS = [['now', '이번 시간'], ['next', '다음 시간'], ['prep', '준비물']];
+const cmp = { classId: null, step: null, dateText: null, draft: null, ctx: null, uploading: false };
+const bound = new WeakSet();
+
+export async function renderComposeTab(panel) {
+  panel.innerHTML = '<p class="empty">불러오는 중…</p>';
+  const cls = await sb.from('classes').select('*').order('sort_order').order('id');
+  if (cls.error) { panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; fail(cls.error, '반 목록을 불러오지 못했어요.'); return; }
+  const classes = cls.data;
+  if (!classes.length) { panel.innerHTML = '<p class="empty">먼저 [반 관리]에서 반을 추가해 주세요.</p>'; return; }
+  if (!classes.some(c => c.id === cmp.classId)) { cmp.classId = classes[0].id; cmp.step = null; cmp.draft = null; }
+  const c = classes.find(x => x.id === cmp.classId);
+  if (cmp.step === null || cmp.step > c.total_steps) cmp.step = Math.max(1, c.current_step || 1);
+  if (!cmp.dateText) cmp.dateText = koreanDate(new Date());
+
+  const [sn, blk, sent, ph] = await Promise.all([
+    c.course_id
+      ? sb.from('course_snippets').select('*').eq('course_id', c.course_id).eq('step', cmp.step).order('created_at')
+      : Promise.resolve({ data: [], error: null }),
+    sb.from('notice_blocks').select('*').order('sort_order').order('id'),
+    sb.from('sent_notices').select('*').eq('class_id', c.id).order('created_at', { ascending: false }).limit(20),
+    sb.from('lesson_photos').select('*').eq('class_id', c.id).eq('step', cmp.step).order('sort_order').order('id')
+  ]);
+  const err = sn.error || blk.error || sent.error || ph.error;
+  if (err) { panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; fail(err, '불러오지 못했어요.'); return; }
+  const snippets = sn.data;
+  const blocks = blk.data;
+  const draft = cmp.draft;
+
+  let photoUrls = [];
+  if (ph.data.length) {
+    const { data: signed, error: e2 } = await sb.storage.from('lesson-photos').createSignedUrls(ph.data.map(p => p.path), 3600);
+    if (e2) fail(e2, '사진 미리보기를 불러오지 못했어요.');
+    photoUrls = ph.data.map((p, i) => ({ ...p, url: signed?.[i]?.signedUrl || '' }));
+  }
+
+  const kindHtml = (kind, label) => {
+    const list = snippets.filter(s => s.kind === kind);
+    const text = draft ? draft[kind] : (list[0]?.body ?? '');
+    return `
+      <div class="box">
+        <h4>${label}</h4>
+        ${list.map((s, i) => `
+          <label class="opt"><input type="radio" name="pick-${kind}" value="${s.id}" ${!draft && i === 0 ? 'checked' : ''} /><span>${escapeHtml(s.body)}</span></label>`).join('')}
+        ${list.length ? '' : `<p class="hint">${c.course_id ? '이 차시에 저장된 멘트가 없어요. 아래에 쓰고 [새 멘트로 저장]하면 다음부터 골라 쓸 수 있어요.' : '이 반에 과정이 정해지지 않았어요. [반 관리]에서 과정을 골라 주세요.'}</p>`}
+        <div class="field"><label for="txt-${kind}">${label} (고쳐 쓸 수 있어요)</label><textarea id="txt-${kind}" data-kind="${kind}">${escapeHtml(text)}</textarea></div>
+        <div class="actions"><button class="btn-ghost" type="button" data-cmp="save-snippet" data-kind="${kind}" ${c.course_id ? '' : 'disabled'}>새 멘트로 저장</button></div>
+      </div>`;
+  };
+
+  const checkedBlock = b => draft ? draft.blocks.includes(b.id) : (b.is_fee && feeDue(cmp.step, c.fee_every));
+
+  panel.innerHTML = `
+    <div class="toolbar"><h2>공지 만들기</h2></div>
+    <div class="card">
+      <div class="grid3">
+        <div class="field"><label for="cmp-class">반</label>
+          <select id="cmp-class">${classes.map(x => `<option value="${x.id}" ${x.id === c.id ? 'selected' : ''}>${escapeHtml(x.day)} ${escapeHtml(x.time)} · ${escapeHtml(x.title)}</option>`).join('')}</select></div>
+        <div class="field"><label for="cmp-step">차시</label>
+          <select id="cmp-step">${Array.from({ length: c.total_steps }, (_, i) => `<option value="${i + 1}" ${i + 1 === cmp.step ? 'selected' : ''}>${i + 1}차시${i + 1 === c.current_step ? ' (현재)' : ''}</option>`).join('')}</select></div>
+        <div class="field"><label for="cmp-date">날짜</label><input id="cmp-date" value="${escapeHtml(cmp.dateText)}" /></div>
+      </div>
+    </div>
+
+    ${KINDS.map(([k, l]) => kindHtml(k, l)).join('')}
+
+    <div class="box">
+      <h4>수강 안내문 (넣기/빼기)</h4>
+      ${blocks.map(b => `<label class="opt"><input type="checkbox" data-block="${b.id}" ${checkedBlock(b) ? 'checked' : ''} /><span><strong>${escapeHtml(b.title)}</strong>${b.is_fee && feeDue(cmp.step, c.fee_every) ? ' · 이번 차시 자동 체크' : ''}<br>${escapeHtml(b.body)}</span></label>`).join('') || '<p class="hint">[공지 저장소]에서 수강 안내문을 추가할 수 있어요.</p>'}
+    </div>
+
+    <div class="box">
+      <h4>${cmp.step}차시 수업 사진 ${photoUrls.length}장 (그 반 학부모만 코드로 볼 수 있어요)</h4>
+      <input type="file" id="cmp-photos" accept="image/*" multiple hidden />
+      <div class="actions" style="margin-top:0"><button class="btn" type="button" data-cmp="pick-photos">사진 올리기 (한 번에 ${MAX_PHOTOS_PER_UPLOAD}장까지)</button></div>
+      <p class="hint" id="cmp-photo-status"></p>
+      <div class="thumbs">${photoUrls.map(p => `<div class="thumb" data-photo="${p.id}" data-path="${escapeHtml(p.path)}">${p.url ? `<img src="${escapeHtml(p.url)}" alt="${cmp.step}차시 사진" />` : '<p class="hint">미리보기 없음</p>'}<button type="button" data-cmp="del-photo">삭제</button></div>`).join('')}</div>
+    </div>
+
+    <div class="box">
+      <h4>완성된 공지 미리보기</h4>
+      <div class="preview" id="cmp-preview"></div>
+      <div class="actions"><button class="btn" type="button" data-cmp="copy">복사하고 기록</button></div>
+      <p class="hint">복사한 뒤 단톡방에 붙여 넣으세요. 같은 글이 홈페이지의 ${cmp.step}차시 안내(학부모 코드로 열람)에도 저장돼요.</p>
+    </div>
+
+    <div class="toolbar"><h2>이 반이 보낸 공지 (최근 20개)</h2></div>
+    <div class="list">${sent.data.map(s => `
+      <details class="step-box"><summary>${s.step}차시 · ${new Date(s.created_at).toLocaleString('ko-KR')}</summary><div class="preview" style="margin-top:8px">${escapeHtml(s.body)}</div></details>`).join('') || '<p class="empty">아직 보낸 공지가 없어요.</p>'}</div>`;
+
+  cmp.ctx = { c, snippets, blocks };
+  updatePreview();
+
+  if (!bound.has(panel)) {
+    bound.add(panel);
+    panel.addEventListener('input', () => updatePreview());
+    panel.addEventListener('change', e => onComposeChange(e, panel));
+    panel.addEventListener('click', e => onComposeClick(e, panel));
+  }
+}
+
+function readDraft() {
+  const get = k => document.getElementById(`txt-${k}`)?.value ?? '';
+  return {
+    now: get('now'), next: get('next'), prep: get('prep'),
+    blocks: Array.from(document.querySelectorAll('[data-block]:checked')).map(el => Number(el.dataset.block))
+  };
+}
+
+function captureDraftIfCurrent(classId, step) {
+  if (document.getElementById('txt-now') && cmp.classId === classId && cmp.step === step) cmp.draft = readDraft();
+}
+
+function stillCurrent(panel, classId, step) {
+  return panel.isConnected && cmp.classId === classId && cmp.step === step;
+}
+
+function currentText() {
+  const ctx = cmp.ctx;
+  const d = readDraft();
+  return composeNotice({
+    dateText: document.getElementById('cmp-date').value.trim(),
+    step: cmp.step, now: d.now, next: d.next, prep: d.prep,
+    blocks: ctx.blocks.filter(b => d.blocks.includes(b.id)).map(b => b.body)
+  });
+}
+
+function updatePreview() {
+  const el = document.getElementById('cmp-preview');
+  if (el) el.textContent = currentText();
+}
+
+function onComposeChange(e, panel) {
+  const t = e.target;
+  const ctx = cmp.ctx;
+  if (t.id === 'cmp-class') { cmp.classId = Number(t.value); cmp.step = null; cmp.draft = null; renderComposeTab(panel); return; }
+  if (t.id === 'cmp-step') { cmp.step = Number(t.value); cmp.draft = null; renderComposeTab(panel); return; }
+  if (t.id === 'cmp-date') { cmp.dateText = t.value.trim(); return; }
+  if (t.id === 'cmp-photos') { const files = Array.from(t.files || []); t.value = ''; uploadPhotos(files, panel); return; }
+  const m = t.name?.match(/^pick-(now|next|prep)$/);
+  if (m) {
+    const s = ctx.snippets.find(x => x.id === Number(t.value));
+    if (s) document.getElementById(`txt-${m[1]}`).value = s.body;
+  }
+  updatePreview();
+}
+
+async function onComposeClick(e, panel) {
+  const btn = e.target.closest('[data-cmp]');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    await runComposeAction(btn, panel);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runComposeAction(btn, panel) {
+  const act = btn.dataset.cmp;
+  const { c } = cmp.ctx;
+  if (act === 'save-snippet') {
+    const kind = btn.dataset.kind;
+    const body = document.getElementById(`txt-${kind}`).value.trim();
+    if (!body) { toast('저장할 멘트를 써 주세요'); return; }
+    const step = cmp.step;
+    const { error } = await sb.from('course_snippets').insert({ course_id: c.course_id, step, kind, body });
+    if (error) { fail(error); return; }
+    captureDraftIfCurrent(c.id, step);
+    toast('새 멘트로 저장했어요');
+    if (stillCurrent(panel, c.id, step)) renderComposeTab(panel);
+  } else if (act === 'copy') {
+    const step = cmp.step;
+    const text = currentText();
+    try { await navigator.clipboard.writeText(text); } catch { window.prompt('아래 공지를 복사해 주세요.', text); }
+    const [r1, r2] = await Promise.all([
+      sb.from('sent_notices').insert({ class_id: c.id, step, body: text }),
+      sb.rpc('set_lesson_note', { p_class_id: c.id, p_step: step, p_text: text })
+    ]);
+    if (r1.error || r2.error) { fail(r1.error || r2.error, '복사는 됐지만 기록하지 못했어요. 다시 눌러 주세요.'); return; }
+    toast('복사하고 기록했어요. 단톡방에 붙여 넣으세요.');
+    if (stillCurrent(panel, c.id, step)) {
+      cmp.draft = null;
+      renderComposeTab(panel);
+    }
+  } else if (act === 'pick-photos') {
+    document.getElementById('cmp-photos').click();
+  } else if (act === 'del-photo') {
+    if (!confirm('이 사진을 삭제할까요?')) return;
+    const box = btn.closest('[data-photo]');
+    const step = cmp.step;
+    const { data: removed, error: e1 } = await sb.storage.from('lesson-photos').remove([box.dataset.path]);
+    if (e1 || (removed?.length ?? 0) !== 1) { fail(e1 || new Error('storage remove returned nothing'), '사진을 지우지 못했어요.'); return; }
+    const { error: e2 } = await sb.from('lesson_photos').delete().eq('id', Number(box.dataset.photo));
+    if (e2) { fail(e2, '사진 기록을 지우지 못했어요.'); return; }
+    captureDraftIfCurrent(c.id, step);
+    toast('사진을 삭제했어요');
+    if (stillCurrent(panel, c.id, step)) renderComposeTab(panel);
+  }
+}
+
+async function shrink(file) {
+  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const { w, h } = fitSize(bitmap.width, bitmap.height, 1600);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+  bitmap.close();
+  return new Promise((resolve, reject) => canvas.toBlob(b => (b ? resolve(b) : reject(new Error('toBlob 실패'))), 'image/jpeg', 0.82));
+}
+
+async function uploadPhotos(files, panel) {
+  if (!files.length) return;
+  if (cmp.uploading) { toast('사진을 올리는 중이에요. 끝난 뒤 다시 골라 주세요.'); return; }
+  const status = document.getElementById('cmp-photo-status');
+  if (files.length > MAX_PHOTOS_PER_UPLOAD) {
+    toast(`한 번에 ${MAX_PHOTOS_PER_UPLOAD}장까지 올릴 수 있어요. 나눠서 올려 주세요.`);
+    return;
+  }
+  const { c } = cmp.ctx;
+  const step = cmp.step;
+  const locks = ['cmp-class', 'cmp-step'].map(id => document.getElementById(id)).filter(Boolean);
+  locks.forEach(el => { el.disabled = true; });
+  cmp.uploading = true;
+  let done = 0;
+  const skipped = [];
+  try {
+    for (const file of files) {
+      status.textContent = `${done + 1}/${files.length}장 올리는 중…`;
+      try {
+        const blob = await shrink(file);
+        const path = `${c.id}/${step}/${crypto.randomUUID()}.jpg`;
+        const { error: e1 } = await sb.storage.from('lesson-photos').upload(path, blob, { contentType: 'image/jpeg' });
+        if (e1) { console.error(e1); skipped.push(file.name); continue; }
+        const { error: e2 } = await sb.from('lesson_photos').insert({ class_id: c.id, step, path, sort_order: Date.now() % 2147483647 });
+        if (e2) {
+          console.error(e2);
+          await sb.storage.from('lesson-photos').remove([path]);
+          skipped.push(file.name);
+          continue;
+        }
+        done += 1;
+      } catch (e) {
+        console.error(e);
+        skipped.push(file.name);
+      }
+    }
+  } finally {
+    cmp.uploading = false;
+    locks.forEach(el => { if (el.isConnected) el.disabled = false; });
+  }
+  captureDraftIfCurrent(c.id, step);
+  toast(skipped.length ? `${done}장 올렸어요. ${skipped.length}장은 올리지 못했어요(형식 확인).` : `${done}장 올렸어요`);
+  if (stillCurrent(panel, c.id, step)) renderComposeTab(panel);
+}

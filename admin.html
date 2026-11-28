@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#E6F5EE" />
+  <title>관리자 | 범어다빈치스쿨</title>
+  <link rel="stylesheet" href="/css/theme.css" />
+  <style>
+    body { padding: 0 0 48px; }
+    .top { background: var(--primary-faint); border-bottom: 1.5px solid var(--line); padding: 14px 0; position: sticky; top: 0; z-index: 10; }
+    .top-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .top h1 { font-size: 19px; font-weight: 800; }
+    .top-actions { display: flex; gap: 8px; }
+    .tabs { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+    .tab { padding: 10px 16px; border-radius: 999px; background: #fff; border: 1.5px solid var(--line); font-weight: 800; color: var(--sub); }
+    .tab.active { background: var(--primary-strong); border-color: var(--primary-strong); color: #fff; }
+    .tab .count { margin-left: 6px; background: var(--seat-bg); color: var(--seat-text); border-radius: 999px; padding: 1px 7px; font-size: 12px; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; margin: 18px 0 12px; gap: 10px; flex-wrap: wrap; }
+    .toolbar h2 { font-size: 18px; font-weight: 800; }
+    .list { display: grid; gap: 14px; }
+    .class-card h3 { font-size: 18px; font-weight: 800; }
+    .meta { font-size: 14px; color: var(--sub); margin-top: 2px; font-weight: 600; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+    .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 10px; }
+    .box { margin-top: 16px; padding: 14px; border-radius: 14px; background: var(--primary-faint); border: 1.5px solid var(--line); }
+    .box h4 { font-size: 15px; font-weight: 800; margin-bottom: 8px; color: var(--primary-strong); }
+    .steps { display: flex; gap: 6px; flex-wrap: wrap; }
+    .step-btn { min-width: 42px; height: 42px; padding: 0 10px; border-radius: 999px; background: #fff; border: 1.5px solid var(--line); font-weight: 800; }
+    .step-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .total-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+    .round { width: 42px; height: 42px; border-radius: 50%; background: #fff; border: 1.5px solid var(--line); font-size: 20px; font-weight: 800; }
+    .total-row strong { min-width: 100px; text-align: center; font-weight: 800; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+    .check { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 15px; font-weight: 800; }
+    .check input { width: 22px; height: 22px; accent-color: var(--primary); flex: 0 0 auto; }
+    .empty { color: var(--sub); text-align: center; padding: 30px 0; font-weight: 600; }
+    .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: #fff; padding: 12px 18px; border-radius: 12px; font-weight: 800; z-index: 100; max-width: calc(100% - 32px); }
+    .login { max-width: 420px; margin: 60px auto 0; }
+    .login h1 { font-size: 24px; font-weight: 800; margin-bottom: 4px; }
+    .consult { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; }
+    .consult.done { opacity: .6; }
+    .consult .name { font-weight: 800; font-size: 17px; }
+    .consult .line { font-size: 15px; color: var(--sub); }
+    .consult a { color: var(--primary-strong); font-weight: 800; }
+    .opt { display: flex; gap: 10px; align-items: flex-start; background: #fff; border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 8px; font-size: 15px; line-height: 1.6; cursor: pointer; }
+    .opt input { width: 20px; height: 20px; margin-top: 3px; accent-color: var(--primary); flex: 0 0 auto; }
+    .preview { white-space: pre-wrap; background: #fff; border: 1.5px solid var(--line); border-radius: 12px; padding: 14px; font-size: 15px; line-height: 1.7; min-height: 160px; }
+    .thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; margin-top: 10px; }
+    .thumb { position: relative; }
+    .thumb img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; border: 1.5px solid var(--line); display: block; }
+    .thumb button { position: absolute; right: 6px; top: 6px; background: var(--danger); color: #fff; border-radius: 999px; padding: 4px 10px; font-size: 13px; font-weight: 800; }
+    details.step-box { margin-top: 10px; background: #fff; border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+    details.step-box summary { font-weight: 800; cursor: pointer; font-size: 16px; }
+    .snip { border-top: 1px dashed var(--line); padding-top: 10px; margin-top: 10px; }
+    .kind-title { font-weight: 800; margin-top: 12px; color: var(--primary-strong); }
+    @media (max-width: 560px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/js/admin.js"></script>
+</body>
+</html>
