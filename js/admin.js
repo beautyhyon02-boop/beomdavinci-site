@@ -188,16 +188,45 @@ function consentBoxHtml(c) {
     </div>`;
 }
 
-function replaceCard(updated) {
+function replaceCard(updated, { keepForm = true, keepNote = true } = {}) {
+  const oldCard = document.querySelector(`.class-card[data-id="${updated.id}"]`);
+  const oldClass = state.classes.find(c => c.id === updated.id);
+  // 바꾸기 전에 입력 중인 값을 모아 둔다
+  const saved = {};
+  const oldForm = oldCard?.querySelector('[data-form]');
+  if (oldForm && keepForm) {
+    for (const el of oldForm.elements) {
+      if (!el.name) continue;
+      saved[el.name] = el.type === 'checkbox' ? el.checked : el.value;
+    }
+  }
+  const oldNoteEl = oldCard?.querySelector(`#note-${updated.id}`);
+  const oldNote = oldNoteEl && !oldNoteEl.disabled ? oldNoteEl.value : null;
+
   state.classes = state.classes.map(c => (c.id === updated.id ? updated : c));
+  if (oldCard) oldCard.outerHTML = classCardHtml(updated);
+
   const el = document.querySelector(`.class-card[data-id="${updated.id}"]`);
-  if (el) el.outerHTML = classCardHtml(updated);
+  if (!el) return;
+  if (keepForm && oldForm) {
+    const form = el.querySelector('[data-form]');
+    for (const control of form ? form.elements : []) {
+      if (!control.name || !(control.name in saved)) continue;
+      if (control.type === 'checkbox') control.checked = saved[control.name];
+      else control.value = saved[control.name];
+    }
+  }
+  const newNoteEl = el.querySelector(`#note-${updated.id}`);
+  if (keepNote && oldNote !== null && newNoteEl && !newNoteEl.disabled
+      && oldClass && oldClass.current_step === updated.current_step) {
+    newNoteEl.value = oldNote;
+  }
 }
 
-async function updateClass(id, patch, okMsg = '저장했어요') {
+async function updateClass(id, patch, okMsg = '저장했어요', opts = {}) {
   const { data, error } = await sb.from('classes').update(patch).eq('id', id).select().single();
   if (error) { fail(error); return null; }
-  replaceCard(data);
+  replaceCard(data, opts);
   toast(okMsg);
   return data;
 }
@@ -253,8 +282,8 @@ async function deleteClass(c) {
   const { data: photos, error: e1 } = await sb.from('lesson_photos').select('path').eq('class_id', c.id);
   if (e1) { fail(e1, '삭제하지 못했어요.'); return; }
   if (photos.length) {
-    const { error: e2 } = await sb.storage.from('lesson-photos').remove(photos.map(p => p.path));
-    if (e2) { fail(e2, '사진을 지우지 못해 삭제를 멈췄어요.'); return; }
+    const { data: removed, error: e2 } = await sb.storage.from('lesson-photos').remove(photos.map(p => p.path));
+    if (e2 || (removed?.length ?? 0) !== photos.length) { fail(e2 || new Error('removed ' + (removed?.length ?? 0) + '/' + photos.length), '사진을 모두 지우지 못해 삭제를 멈췄어요.'); return; }
   }
   const { error } = await sb.from('classes').delete().eq('id', c.id);
   if (error) { fail(error, '삭제하지 못했어요.'); return; }
@@ -266,7 +295,11 @@ async function onClassClick(e) {
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
   const act = btn.dataset.act;
-  if (act === 'add') { addClass(); return; }
+  if (act === 'add') {
+    btn.disabled = true;
+    try { await addClass(); } finally { btn.disabled = false; }
+    return;
+  }
   const card = btn.closest('.class-card');
   if (!card) return;
   const c = state.classes.find(x => String(x.id) === card.dataset.id);
@@ -279,7 +312,7 @@ async function onClassClick(e) {
     await updateClass(c.id, { total_steps: next.total, current_step: next.current }, `전체 ${next.total}차시로 바꿨어요`);
   } else if (act === 'note') {
     const text = document.getElementById(`note-${c.id}`).value;
-    await updateClass(c.id, { lesson_notes: { ...(c.lesson_notes || {}), [String(c.current_step)]: text } }, '차시 안내를 저장했어요');
+    await updateClass(c.id, { lesson_notes: { ...(c.lesson_notes || {}), [String(c.current_step)]: text } }, '차시 안내를 저장했어요', { keepNote: false });
   } else if (act === 'unlock') {
     const { error } = await sb.rpc('reset_code_attempts', { p_class_id: c.id });
     if (error) { fail(error, '잠금을 풀지 못했어요.'); return; }
@@ -290,7 +323,7 @@ async function onClassClick(e) {
     const { error } = await sb.from('photo_consents').delete().eq('id', id);
     if (error) { fail(error, '지우지 못했어요.'); return; }
     state.consents = state.consents.filter(x => x.id !== id);
-    replaceCard(c);
+    replaceCard(state.classes.find(x => x.id === c.id));
     toast('동의 기록을 지웠어요');
   } else if (act === 'delete') {
     deleteClass(c);
@@ -306,7 +339,7 @@ async function onClassSubmit(e) {
   const errEl = form.querySelector('[data-form-error]');
   if (error) { errEl.hidden = false; errEl.textContent = error; return; }
   errEl.hidden = true;
-  await updateClass(id, patch, '반 정보를 저장했어요');
+  await updateClass(id, patch, '반 정보를 저장했어요', { keepForm: false });
 }
 
 // ---------- 상담 신청 (Task 7에서 채움) ----------
