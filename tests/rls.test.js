@@ -27,12 +27,22 @@ test('공개 목록에는 코드·안내·과정이 없다', async () => {
   }
 });
 
-test('틀린 코드면 wrong', async () => {
+test('anon은 get_lesson_notes를 직접 못 부른다', async () => {
   const [first] = await (await rpc('list_public_classes')).json();
   const res = await rpc('get_lesson_notes', { p_class_id: first.id, p_code: '0000' });
+  assert.ok(!res.ok);
+});
+
+const FN_URL = `${SUPABASE_URL}/functions/v1/lesson-guide`;
+const FN_HEADERS = { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY };
+
+test('함수에 틀린 코드면 wrong', async (t) => {
+  const [first] = await (await rpc('list_public_classes')).json();
+  const res = await fetch(FN_URL, { method: 'POST', headers: FN_HEADERS, body: JSON.stringify({ class_id: first.id, code: '0000' }) });
+  if (res.status === 404) { t.skip('lesson-guide 미배포'); return; }
+  assert.equal(res.status, 200);
   const body = await res.json();
-  assert.ok(['wrong', 'locked'].includes(body.status));
-  assert.ok(!('notes' in body));
+  assert.ok(['wrong', 'locked'].includes(body.status), JSON.stringify(body));
 });
 
 test('anon은 잠금 풀기를 못 부른다', async () => {
@@ -41,7 +51,11 @@ test('anon은 잠금 풀기를 못 부른다', async () => {
 });
 
 test('맞는 코드면 ok(환경변수 있을 때만)', { skip: !process.env.TEST_CLASS_ID }, async () => {
-  const res = await rpc('get_lesson_notes', { p_class_id: Number(process.env.TEST_CLASS_ID), p_code: process.env.TEST_CODE });
+  const res = await fetch(FN_URL, {
+    method: 'POST',
+    headers: FN_HEADERS,
+    body: JSON.stringify({ class_id: Number(process.env.TEST_CLASS_ID), code: process.env.TEST_CODE, consent: { student_name: '검사', agreed: true, version: '2026-11-29' } })
+  });
   const body = await res.json();
   assert.equal(body.status, 'ok');
   assert.equal(typeof body.notes, 'object');

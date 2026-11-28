@@ -140,6 +140,8 @@ function openParentCodePrompt(classId, step) {
 
 async function submitParentCode() {
   if (!pending) return;
+  if (document.getElementById('parentCodeSubmit')?.disabled) return;
+  const target = pending;
   const input = document.getElementById('parentCodeInput');
   const error = document.getElementById('parentCodeError');
   const button = document.getElementById('parentCodeSubmit');
@@ -152,14 +154,13 @@ async function submitParentCode() {
   if (!agreed) { show('사진·안내 공개에 동의해 주셔야 볼 수 있습니다.'); return; }
   button.disabled = true;
   try {
-    const res = await fetchGuide(pending.classId, code, name);
+    const res = await fetchGuide(target.classId, code, name);
     if (res.status === 'locked') { show('틀린 입력이 많아 잠시 잠겼습니다. 1시간 뒤에 다시 시도하시거나 학원으로 문의해 주세요.'); return; }
     if (res.status === 'consent_required') { show('동의 문구가 바뀌었습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.'); return; }
     if (res.status !== 'ok') { show('열람 코드가 올바르지 않습니다.'); return; }
     const access = readAccess();
-    access[pending.classId] = { code, name, version: CONSENT_VERSION };
+    access[target.classId] = { code, name, version: CONSENT_VERSION };
     writeAccess(access);
-    const target = pending;
     pending = null;
     openDotInfo(target.classId, target.step, res);
   } catch (e) {

@@ -35,7 +35,7 @@ export function formatPhone(p) {
 }
 
 const LIMITS = { student_name: 30, school: 40, grade: 20 };
-const LABELS = { student_name: '학생 이름', school: '학교', grade: '학년' };
+const LABELS = { student_name: ['학생 이름을', '학생 이름은'], school: ['학교를', '학교는'], grade: ['학년을', '학년은'] };
 
 export function validateConsult(input) {
   const value = {
@@ -46,8 +46,8 @@ export function validateConsult(input) {
   };
   const errors = {};
   for (const key of Object.keys(LIMITS)) {
-    if (!value[key]) errors[key] = `${LABELS[key]}을(를) 입력해 주세요.`;
-    else if (value[key].length > LIMITS[key]) errors[key] = `${LABELS[key]}은(는) ${LIMITS[key]}자 이내로 입력해 주세요.`;
+    if (!value[key]) errors[key] = `${LABELS[key][0]} 입력해 주세요.`;
+    else if (value[key].length > LIMITS[key]) errors[key] = `${LABELS[key][1]} ${LIMITS[key]}자 이내로 입력해 주세요.`;
   }
   if (!/^01\d{8,9}$/.test(value.mother_phone)) errors.mother_phone = '휴대폰 번호를 정확히 입력해 주세요.';
   return { value, errors };

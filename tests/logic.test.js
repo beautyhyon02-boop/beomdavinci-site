@@ -49,6 +49,7 @@ test('validateConsult 정상', () => {
 test('validateConsult 빈 칸·잘못된 번호·길이', () => {
   const a = validateConsult({ student_name: '', school: '', grade: '', mother_phone: '02-123' });
   assert.deepEqual(Object.keys(a.errors).sort(), ['grade', 'mother_phone', 'school', 'student_name']);
+  assert.equal(a.errors.school, '학교를 입력해 주세요.');
   const b = validateConsult({ student_name: '가'.repeat(31), school: '가'.repeat(41), grade: '가'.repeat(21), mother_phone: '01012345678' });
   assert.deepEqual(Object.keys(b.errors).sort(), ['grade', 'school', 'student_name']);
 });
