@@ -86,6 +86,7 @@ begin
   if not found then
     return jsonb_build_object('status', 'wrong');
   end if;
+  perform pg_advisory_xact_lock(p_class_id);
   select count(*) into fails from public.code_attempts
    where class_id = p_class_id and attempted_at > now() - interval '1 hour';
   if fails >= 20 then
@@ -100,7 +101,7 @@ begin
     'status', 'ok',
     'notes', coalesce(
       (select jsonb_object_agg(k, v) from jsonb_each(c.lesson_notes) as e(k, v)
-        where k ~ '^[0-9]+$' and k::int between 1 and c.total_steps),
+        where case when k ~ '^[0-9]{1,2}$' then k::int between 1 and c.total_steps else false end),
       '{}'::jsonb)
   );
 end;
@@ -139,4 +140,4 @@ create policy consult_admin_update on public.consult_requests
 create policy consult_admin_delete on public.consult_requests
   for delete to authenticated using (public.is_admin());
 revoke all on public.consult_requests from anon;
-grant insert on public.consult_requests to anon;
+grant insert (student_name, school, grade, mother_phone) on public.consult_requests to anon;

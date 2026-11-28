@@ -26,7 +26,7 @@ create table public.photo_consents (
   id bigint generated always as identity primary key,
   class_id bigint not null references public.classes(id) on delete cascade,
   student_name text not null check (char_length(student_name) between 1 and 30),
-  consent_version text not null,
+  consent_version text not null check (char_length(consent_version) between 1 and 20),
   created_at timestamptz not null default now(),
   unique (class_id, student_name, consent_version)
 );
