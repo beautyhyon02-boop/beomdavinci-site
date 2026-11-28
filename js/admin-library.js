@@ -3,6 +3,7 @@ import { escapeHtml } from './logic.js';
 
 const KINDS = [['now', '이번 시간 멘트'], ['next', '다음 시간 예고'], ['prep', '준비물']];
 const lib = { courseId: null, open: new Set() };
+const bound = new WeakSet();
 
 export async function renderLibraryTab(panel) {
   panel.innerHTML = '<p class="empty">불러오는 중…</p>';
@@ -18,7 +19,7 @@ export async function renderLibraryTab(panel) {
   let snippets = [];
   if (lib.courseId) {
     const sn = await sb.from('course_snippets').select('*').eq('course_id', lib.courseId).order('step').order('created_at');
-    if (sn.error) { fail(sn.error, '멘트를 불러오지 못했어요.'); return; }
+    if (sn.error) { fail(sn.error, '멘트를 불러오지 못했어요.'); panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; return; }
     snippets = sn.data;
   }
   const linked = cls.data.filter(c => c.course_id === lib.courseId).map(c => c.total_steps);
@@ -57,16 +58,19 @@ export async function renderLibraryTab(panel) {
       <div class="actions"><button class="btn" type="button" data-lib="block-add">안내문 추가</button></div>
     </div>`;
 
-  panel.addEventListener('change', e => {
-    if (e.target.id === 'lib-course') { lib.courseId = Number(e.target.value); lib.open.clear(); renderLibraryTab(panel); }
-  });
-  panel.addEventListener('toggle', e => {
-    const d = e.target.closest('details[data-step]');
-    if (!d) return;
-    const s = Number(d.dataset.step);
-    if (d.open) lib.open.add(s); else lib.open.delete(s);
-  }, true);
-  panel.addEventListener('click', e => onLibClick(e, panel));
+  if (!bound.has(panel)) {
+    bound.add(panel);
+    panel.addEventListener('change', e => {
+      if (e.target.id === 'lib-course') { lib.courseId = Number(e.target.value); lib.open.clear(); renderLibraryTab(panel); }
+    });
+    panel.addEventListener('toggle', e => {
+      const d = e.target.closest('details[data-step]');
+      if (!d) return;
+      const s = Number(d.dataset.step);
+      if (d.open) lib.open.add(s); else lib.open.delete(s);
+    }, true);
+    panel.addEventListener('click', e => onLibClick(e, panel));
+  }
 }
 
 function stepBoxHtml(step, items) {
@@ -108,7 +112,16 @@ function blockHtml(b) {
 
 async function onLibClick(e, panel) {
   const btn = e.target.closest('[data-lib]');
-  if (!btn) return;
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    await runLibAction(btn, panel);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runLibAction(btn, panel) {
   const act = btn.dataset.lib;
   const rerender = () => renderLibraryTab(panel);
 
