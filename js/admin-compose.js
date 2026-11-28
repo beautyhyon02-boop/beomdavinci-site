@@ -173,25 +173,27 @@ async function runComposeAction(btn, panel) {
     toast('새 멘트로 저장했어요');
     if (stillCurrent(panel, c.id, step)) renderComposeTab(panel);
   } else if (act === 'copy') {
+    const step = cmp.step;
     const text = currentText();
     try { await navigator.clipboard.writeText(text); } catch { window.prompt('아래 공지를 복사해 주세요.', text); }
-    const notes = { ...(c.lesson_notes || {}), [String(cmp.step)]: text };
     const [r1, r2] = await Promise.all([
-      sb.from('sent_notices').insert({ class_id: c.id, step: cmp.step, body: text }),
-      sb.from('classes').update({ lesson_notes: notes }).eq('id', c.id)
+      sb.from('sent_notices').insert({ class_id: c.id, step, body: text }),
+      sb.rpc('set_lesson_note', { p_class_id: c.id, p_step: step, p_text: text })
     ]);
     if (r1.error || r2.error) { fail(r1.error || r2.error, '복사는 됐지만 기록하지 못했어요. 다시 눌러 주세요.'); return; }
-    cmp.draft = null;
     toast('복사하고 기록했어요. 단톡방에 붙여 넣으세요.');
-    renderComposeTab(panel);
+    if (stillCurrent(panel, c.id, step)) {
+      cmp.draft = null;
+      renderComposeTab(panel);
+    }
   } else if (act === 'pick-photos') {
     document.getElementById('cmp-photos').click();
   } else if (act === 'del-photo') {
     if (!confirm('이 사진을 삭제할까요?')) return;
     const box = btn.closest('[data-photo]');
     const step = cmp.step;
-    const { error: e1 } = await sb.storage.from('lesson-photos').remove([box.dataset.path]);
-    if (e1) { fail(e1, '사진을 지우지 못했어요.'); return; }
+    const { data: removed, error: e1 } = await sb.storage.from('lesson-photos').remove([box.dataset.path]);
+    if (e1 || (removed?.length ?? 0) !== 1) { fail(e1 || new Error('storage remove returned nothing'), '사진을 지우지 못했어요.'); return; }
     const { error: e2 } = await sb.from('lesson_photos').delete().eq('id', Number(box.dataset.photo));
     if (e2) { fail(e2, '사진 기록을 지우지 못했어요.'); return; }
     captureDraftIfCurrent(c.id, step);

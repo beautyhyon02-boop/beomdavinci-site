@@ -34,7 +34,7 @@ test('anon은 get_lesson_notes를 직접 못 부른다', async () => {
 });
 
 const FN_URL = `${SUPABASE_URL}/functions/v1/lesson-guide`;
-const FN_HEADERS = { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY };
+const FN_HEADERS = { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` };
 
 test('함수에 틀린 코드면 wrong', async (t) => {
   const [first] = await (await rpc('list_public_classes')).json();

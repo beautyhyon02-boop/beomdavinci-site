@@ -312,7 +312,10 @@ async function onClassClick(e) {
     await updateClass(c.id, { total_steps: next.total, current_step: next.current }, `전체 ${next.total}차시로 바꿨어요`);
   } else if (act === 'note') {
     const text = document.getElementById(`note-${c.id}`).value;
-    await updateClass(c.id, { lesson_notes: { ...(c.lesson_notes || {}), [String(c.current_step)]: text } }, '차시 안내를 저장했어요', { keepNote: false });
+    const { data, error } = await sb.rpc('set_lesson_note', { p_class_id: c.id, p_step: c.current_step, p_text: text });
+    if (error) { fail(error); return; }
+    replaceCard({ ...c, lesson_notes: data }, { keepNote: false });
+    toast('차시 안내를 저장했어요');
   } else if (act === 'unlock') {
     const { error } = await sb.rpc('reset_code_attempts', { p_class_id: c.id });
     if (error) { fail(error, '잠금을 풀지 못했어요.'); return; }
