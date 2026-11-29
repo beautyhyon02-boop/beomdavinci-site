@@ -5,6 +5,7 @@ import { renderComposeTab } from './admin-compose.js';
 
 const app = document.getElementById('app');
 let newConsultCount = 0;
+const NEW_COURSE = '__new';
 const TABS = [['classes', '반 관리'], ['compose', '공지 만들기'], ['library', '공지 저장소'], ['consults', '상담 신청']];
 
 // ---------- 로그인 ----------
@@ -103,6 +104,12 @@ async function renderClassesTab(panel) {
     <div class="list">${state.classes.map(classCardHtml).join('') || '<p class="empty">아직 반이 없어요. 새 반을 추가해 주세요.</p>'}</div>`;
   panel.addEventListener('click', onClassClick);
   panel.addEventListener('submit', onClassSubmit);
+  panel.addEventListener('change', onCourseChange);
+  panel.addEventListener('keydown', e => {
+    if (e.target.name !== 'new_course' || e.key !== 'Enter') return;
+    e.preventDefault(); // 반 정보 전체가 저장되지 않게
+    if (!e.isComposing) e.target.closest('[data-new-course]').querySelector('[data-act=course-add]').click();
+  });
 }
 
 function field(id, key, label, value, attrs = '') {
@@ -116,7 +123,7 @@ function classCardHtml(c) {
     steps += `<button class="step-btn ${c.current_step === i ? 'active' : ''}" type="button" data-act="step" data-step="${i}">${i}</button>`;
   }
   const courseOptions = `<option value="">(과정 없음)</option>` + state.courses.map(co =>
-    `<option value="${co.id}" ${co.id === c.course_id ? 'selected' : ''}>${escapeHtml(co.name)}</option>`).join('');
+    `<option value="${co.id}" ${co.id === c.course_id ? 'selected' : ''}>${escapeHtml(co.name)}</option>`).join('') + `<option value="${NEW_COURSE}">+ 새 과정 추가</option>`;
   return `
   <article class="card class-card" data-id="${c.id}">
     <h3>${escapeHtml(c.title || '제목 없음')}</h3>
@@ -153,7 +160,15 @@ function classCardHtml(c) {
       ${field(c.id, 'subtitle', '반 소개 한 줄', c.subtitle)}
       <div class="field"><label for="curriculum-${c.id}">커리큘럼 (한 줄에 하나)</label><textarea id="curriculum-${c.id}" name="curriculum">${escapeHtml((c.curriculum || []).join('\n'))}</textarea></div>
       <div class="grid2">
-        <div class="field"><label for="course-${c.id}">공지 저장소 과정</label><select id="course-${c.id}" name="course_id">${courseOptions}</select></div>
+        <div class="field"><label for="course-${c.id}">공지 저장소 과정</label><select id="course-${c.id}" name="course_id" data-prev="${c.course_id ?? ''}">${courseOptions}</select>
+          <div data-new-course hidden>
+            <div class="field"><label for="new-course-${c.id}">새 과정 이름</label><input id="new-course-${c.id}" name="new_course" maxlength="80" placeholder="예: 도서관 수와 독서량" /></div>
+            <div class="actions">
+              <button class="btn-ghost" type="button" data-act="course-add">과정 추가</button>
+              <button class="btn-ghost" type="button" data-act="course-cancel">취소</button>
+            </div>
+          </div>
+        </div>
         ${field(c.id, 'fee_every', '수업료 안내 주기 (몇 차시마다, 비우면 없음)', c.fee_every ?? '', 'inputmode="numeric"')}
       </div>
       <div class="grid3">
@@ -194,6 +209,7 @@ function replaceCard(updated, { keepForm = true, keepNote = true } = {}) {
   // 바꾸기 전에 입력 중인 값을 모아 둔다
   const saved = {};
   const oldForm = oldCard?.querySelector('[data-form]');
+  const newCourseOpen = !!oldForm && !oldForm.querySelector('[data-new-course]').hidden;
   if (oldForm && keepForm) {
     for (const el of oldForm.elements) {
       if (!el.name) continue;
@@ -214,6 +230,10 @@ function replaceCard(updated, { keepForm = true, keepNote = true } = {}) {
       if (!control.name || !(control.name in saved)) continue;
       if (control.type === 'checkbox') control.checked = saved[control.name];
       else control.value = saved[control.name];
+    }
+    if (form) {
+      form.elements.course_id.dataset.prev = form.elements.course_id.value;
+      form.querySelector('[data-new-course]').hidden = !newCourseOpen;
     }
   }
   const newNoteEl = el.querySelector(`#note-${updated.id}`);
@@ -262,6 +282,43 @@ function readForm(form, id) {
       parent_code: code, sort_order: Number(sortStr), is_visible: form.elements.is_visible.checked
     }
   };
+}
+
+// "+ 새 과정 추가"를 고르면 원래 고른 과정으로 되돌리고 이름 칸을 연다
+function onCourseChange(e) {
+  const sel = e.target;
+  if (sel.name !== 'course_id') return;
+  if (sel.value !== NEW_COURSE) { sel.dataset.prev = sel.value; return; }
+  sel.value = sel.dataset.prev;
+  const box = sel.form.querySelector('[data-new-course]');
+  box.hidden = false;
+  box.querySelector('input').focus();
+}
+
+async function addCourse(form) {
+  const input = form.elements.new_course;
+  const name = input.value.trim();
+  if (!name) { toast('새 과정 이름을 써 주세요'); input.focus(); return; }
+  let course = state.courses.find(co => co.name === name);
+  const existed = !!course;
+  if (!existed) {
+    const { data, error } = await sb.from('courses').insert({ name }).select().single();
+    if (error) { fail(error, '과정을 추가하지 못했어요.'); return; }
+    course = data;
+    state.courses.push(course);
+    document.querySelectorAll('.class-card select[name=course_id]').forEach(sel => {
+      sel.insertBefore(new Option(course.name, course.id), sel.querySelector(`option[value="${NEW_COURSE}"]`));
+    });
+  }
+  // 저장을 기다리는 동안 카드가 다시 그려졌을 수 있어 지금 화면의 폼을 다시 찾는다
+  const now = document.getElementById(form.elements.course_id.id)?.form;
+  if (now) {
+    now.elements.course_id.value = String(course.id);
+    now.elements.course_id.dataset.prev = String(course.id);
+    now.elements.new_course.value = '';
+    now.querySelector('[data-new-course]').hidden = true;
+  }
+  toast(`${existed ? '이미 있는 과정이라 그 과정을 골랐어요.' : '과정을 추가하고 골랐어요.'} [반 정보 저장]을 눌러 주세요.`);
 }
 
 async function addClass() {
@@ -316,6 +373,13 @@ async function onClassClick(e) {
     if (error) { fail(error); return; }
     replaceCard({ ...c, lesson_notes: data }, { keepNote: false });
     toast('차시 안내를 저장했어요');
+  } else if (act === 'course-add') {
+    btn.disabled = true;
+    try { await addCourse(btn.closest('form')); } finally { btn.disabled = false; }
+  } else if (act === 'course-cancel') {
+    const box = btn.closest('[data-new-course]');
+    box.querySelector('input').value = '';
+    box.hidden = true;
   } else if (act === 'unlock') {
     const { error } = await sb.rpc('reset_code_attempts', { p_class_id: c.id });
     if (error) { fail(error, '잠금을 풀지 못했어요.'); return; }
