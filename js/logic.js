@@ -16,6 +16,27 @@ export function seatsBadge(capacity, enrolled) {
   return left === 0 ? { text: '마감', full: true } : { text: `${left}자리 남음`, full: false };
 }
 
+// 홈페이지 미리보기: 저장된 반 목록에 고치던 값을 얹고, 보이는 반만 홈페이지 순서대로 (학부모 코드 등은 빼고)
+export function previewClasses(classes, drafts) {
+  const num = (v, saved) => (/^-?\d+$/.test(String(v).trim()) ? Number(v) : saved);
+  return classes.map(c => {
+    const d = drafts[c.id];
+    const base = {
+      id: c.id, day: c.day, time: c.time, type: c.type, title: c.title, subtitle: c.subtitle,
+      curriculum: c.curriculum || [], total_steps: c.total_steps, current_step: c.current_step,
+      capacity: c.capacity ?? null, enrolled: c.enrolled, sort_order: c.sort_order, is_visible: c.is_visible
+    };
+    if (!d) return base;
+    return {
+      ...base,
+      day: d.day.trim(), time: d.time.trim(), type: d.type.trim(), title: d.title.trim(), subtitle: d.subtitle.trim(),
+      curriculum: d.curriculum.split('\n').map(s => s.trim()).filter(Boolean),
+      capacity: d.capacity.trim() === '' ? null : num(d.capacity, base.capacity),
+      enrolled: num(d.enrolled, base.enrolled), sort_order: num(d.sort_order, base.sort_order), is_visible: d.is_visible
+    };
+  }).filter(c => c.is_visible).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+}
+
 export function stepStateText(current, total) {
   return current <= 0 ? '개강 전' : `${current}/${total}차시 진행`;
 }

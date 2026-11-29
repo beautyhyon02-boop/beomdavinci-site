@@ -95,3 +95,20 @@ test('randomParentCode', () => {
     assert.notEqual(c, '1234');
   }
 });
+
+test('previewClasses: 고치던 값을 얹고 보이는 반만, 코드는 빼고', async () => {
+  const { previewClasses } = await import('../js/logic.js');
+  const row = (id, sort_order, extra = {}) => ({ id, day: '월', time: '7시', type: '탐구', title: `반${id}`, subtitle: '', curriculum: ['가'], total_steps: 9, current_step: 1, capacity: null, enrolled: 0, sort_order, is_visible: true, parent_code: '1234', ...extra });
+  const rows = [row(1, 2), row(2, 1), row(3, 0, { is_visible: false })];
+  const saved = previewClasses(rows, {});
+  assert.deepEqual(saved.map(c => c.id), [2, 1]);
+  assert.ok(!JSON.stringify(saved).includes('1234'));
+  const d = { day: '화', time: '8시', type: '탐구', title: ' 새 제목 ', subtitle: '소개', curriculum: '하나\n\n 둘 ', capacity: '8', enrolled: '여덟', sort_order: '0', is_visible: true };
+  const out = previewClasses(rows, { 1: d, 2: { ...d, is_visible: false } });
+  assert.deepEqual(out.map(c => c.id), [1]);
+  assert.equal(out[0].title, '새 제목');
+  assert.deepEqual(out[0].curriculum, ['하나', '둘']);
+  assert.equal(out[0].capacity, 8);
+  assert.equal(out[0].enrolled, 0);
+  assert.equal(previewClasses([row(1, 1, { capacity: 5 })], { 1: { ...d, capacity: '' } })[0].capacity, null);
+});

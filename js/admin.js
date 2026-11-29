@@ -1,6 +1,7 @@
 import { sb, state, toast, fail } from './admin-common.js';
 import { escapeHtml, resizeTotal, randomParentCode, MAX_STEPS, formatPhone } from './logic.js';
 import { renderLibraryTab } from './admin-library.js';
+import { openPreview } from './admin-preview.js';
 import { renderComposeTab } from './admin-compose.js';
 
 const app = document.getElementById('app');
@@ -66,7 +67,7 @@ export function renderShell() {
         <div class="top-row">
           <h1>범어다빈치스쿨 관리자</h1>
           <div class="top-actions">
-            <a class="btn-ghost" href="/" target="_blank" rel="noopener">홈페이지 보기</a>
+            <button class="btn-ghost" type="button" id="previewBtn">홈페이지 미리보기</button>
             <button class="btn-ghost" type="button" id="logoutBtn">로그아웃</button>
           </div>
         </div>
@@ -76,6 +77,7 @@ export function renderShell() {
       </div>
     </header>
     <main class="wrap" id="panel"></main>`;
+  document.getElementById('previewBtn').addEventListener('click', openPreview);
   document.getElementById('logoutBtn').addEventListener('click', async () => { await sb.auth.signOut(); renderLogin(); });
   app.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.tab; renderShell(); }));
   const panel = document.getElementById('panel');

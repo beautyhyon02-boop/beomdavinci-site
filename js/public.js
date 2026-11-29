@@ -9,6 +9,9 @@ const KAKAO_LINK = 'http://pf.kakao.com/_xfxhhZX/chat';
 const CONSENT_VERSION = '2026-11-29';
 const CONSENT_TEXT = '수업 중 촬영한 사진과 수업 안내를 이 반 학부모에게만 공개하는 것에 동의합니다. 사진과 안내를 외부로 퍼뜨리지 않겠습니다.';
 
+// 관리자 화면 안의 미리보기: 신청·동의 같은 실제 기록을 남기지 않는다
+const PREVIEW = new URLSearchParams(location.search).has('preview') && window.parent !== window;
+
 let classes = [];
 let lastFocus = null;
 let pending = null;
@@ -89,7 +92,7 @@ async function fetchGuide(classId, code, name) {
 }
 
 async function requestGuide(classId, step) {
-  const saved = savedAccess(classId);
+  const saved = PREVIEW ? null : savedAccess(classId);
   if (saved) {
     try {
       const res = await fetchGuide(classId, saved.code, saved.name);
@@ -152,6 +155,7 @@ async function submitParentCode() {
   if (!/^\d{4}$/.test(code)) { show('숫자 4자리를 정확히 입력해 주세요.'); return; }
   if (!name || name.length > 30) { show('학생 이름을 입력해 주세요.'); return; }
   if (!agreed) { show('사진·안내 공개에 동의해 주셔야 볼 수 있습니다.'); return; }
+  if (PREVIEW) { show('미리보기에서는 여기까지만 볼 수 있습니다.'); return; }
   button.disabled = true;
   try {
     const res = await fetchGuide(target.classId, code, name);
@@ -240,6 +244,7 @@ async function submitInquiry(e) {
     el.textContent = msg || '';
   });
   if (Object.keys(errors).length) return;
+  if (PREVIEW) { result.hidden = false; result.textContent = '미리보기에서는 신청이 접수되지 않습니다.'; return; }
   button.disabled = true;
   const { error } = await sb.from('consult_requests').insert(value);
   button.disabled = false;
@@ -289,4 +294,25 @@ document.addEventListener('click', e => {
 window.openInquiry = openInquiry;
 window.closeModal = closeModal;
 
-loadClasses();
+// 이 기기에서 관리자로 로그인해 둔 경우에만 돌아가는 버튼을 보인다 (실제 권한은 관리자 화면에서 확인)
+function showAdminLink() {
+  try { if (!localStorage.getItem(`sb-${new URL(SUPABASE_URL).hostname.split('.')[0]}-auth-token`)) return; } catch { return; }
+  const a = document.createElement('a');
+  a.href = '/admin';
+  a.className = 'admin-link';
+  a.textContent = '관리자 화면으로';
+  document.body.appendChild(a);
+}
+
+if (PREVIEW) {
+  const fallback = setTimeout(loadClasses, 3000);
+  window.addEventListener('message', e => {
+    if (e.origin !== location.origin || e.source !== window.parent || e.data?.type !== 'preview-classes') return;
+    clearTimeout(fallback);
+    if (Array.isArray(e.data.classes)) { classes = e.data.classes; renderCourses(); } else loadClasses();
+  });
+  window.parent.postMessage('preview-ready', location.origin);
+} else {
+  loadClasses();
+  showAdminLink();
+}
