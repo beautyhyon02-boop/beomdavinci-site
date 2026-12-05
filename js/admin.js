@@ -98,8 +98,8 @@ async function renderClassesTab(panel) {
     sb.from('course_guides').select('*'),
     loadSchedule().then(v => ({ data: v, error: null }), error => ({ data: null, error }))
   ]);
-  if (cls.error || crs.error || con.error || gd.error || sd.error) {
-    fail(cls.error || crs.error || con.error || gd.error || sd.error, '반 목록을 불러오지 못했어요.');
+  if (cls.error || crs.error || con.error || gd.error) {
+    fail(cls.error || crs.error || con.error || gd.error, '반 목록을 불러오지 못했어요.');
     panel.innerHTML = '<p class="empty">반 목록을 불러오지 못했어요. 새로고침해 주세요.</p>';
     return;
   }
@@ -107,7 +107,8 @@ async function renderClassesTab(panel) {
   state.courses = crs.data;
   state.consents = con.data;
   state.guides = gd.data;
-  state.schedule = sd.data;
+  if (sd.error) console.error(sd.error); // 날짜 정보를 못 불러와도 반 관리는 보여 준다
+  state.schedule = sd.error ? null : sd.data;
   panel.innerHTML = `
     <div class="toolbar"><h2>반 ${state.classes.length}개</h2><button class="btn" type="button" data-act="add">새 반 추가</button></div>
     ${dueBarHtml()}
@@ -209,7 +210,8 @@ function classCardHtml(c) {
 }
 
 function scheduleLineHtml(c) {
-  if (!c.start_date || !state.schedule) return '<p class="hint">시작일을 넣으면 차시별 날짜가 보여요. (반 정보 고치기)</p>';
+  if (!c.start_date) return '<p class="hint">시작일을 넣으면 차시별 날짜가 보여요. (반 정보 고치기)</p>';
+  if (!state.schedule) return '<p class="hint">날짜 정보를 불러오지 못했어요. 새로고침해 주세요.</p>';
   const { lessons, breaks } = scheduleFor(c, state.schedule);
   const today = todayKST();
   const next = lessons.find(l => l.date >= today);
@@ -438,6 +440,9 @@ async function addClass() {
 
 async function deleteClass(c) {
   if (!confirm(`"${c.title}" 반을 삭제할까요? 차시 안내·보낸 공지·수업 사진도 함께 지워지고 되돌릴 수 없어요.\n잠시 내리기만 하려면 "홈페이지에 보이기"를 끄세요.`)) return;
+  const { data: fr, error: e0 } = await sb.from('fee_rounds').select('id').eq('class_id', c.id).limit(1);
+  if (e0) { fail(e0, '삭제하지 못했어요.'); return; }
+  if (fr.length) { toast('수업료 기록이 있는 반은 지울 수 없어요. 숨기기(홈페이지에 보이기 끄기)를 써 주세요.'); return; }
   const { data: photos, error: e1 } = await sb.from('lesson_photos').select('path').eq('class_id', c.id);
   if (e1) { fail(e1, '삭제하지 못했어요.'); return; }
   if (photos.length) {
@@ -501,7 +506,7 @@ async function onClassClick(e) {
   } else if (act === 'total') {
     const next = resizeTotal(c.current_step, c.total_steps, Number(btn.dataset.delta));
     if (next.total === c.total_steps) { toast(`전체 차시는 1~${MAX_STEPS} 사이예요`); return; }
-    await updateClass(c.id, { total_steps: next.total, current_step: next.current }, `전체 ${next.total}차시로 바꿨어요`);
+    if (await updateClass(c.id, { total_steps: next.total, current_step: next.current }, `전체 ${next.total}차시로 바꿨어요`)) refreshDueBar();
   } else if (act === 'note-course') {
     const text = document.getElementById(`note-${c.id}`).value;
     const guideOf = x => state.guides.find(g => g.course_id === x.course_id && g.step === x.current_step)?.body ?? '';
@@ -557,6 +562,7 @@ async function onClassSubmit(e) {
   openEdit.delete(id);
   const saved = await updateClass(id, patch, '반 정보를 저장했어요', { keepForm: false });
   if (!saved) openEdit.add(id);
+  else refreshDueBar();
 }
 
 // ---------- 상담 신청 ----------
