@@ -1,9 +1,11 @@
 import { sb, state, toast, fail } from './admin-common.js';
-import { escapeHtml, formatPhone, maskPhone, maskReceipt, validateStudent, firstCharge, todayKST, addDays } from './logic.js';
+import { escapeHtml, formatPhone, maskPhone, maskReceipt, validateStudent, firstCharge, chargeSeq, todayKST, addDays } from './logic.js';
 
 const ros = { classId: 'all', q: '', unpaid: false, left: false, openId: null, adding: false, prefill: null, data: null };
 const bound = new WeakSet();
 const won = n => (n === null || n === undefined ? '금액 미정' : n === 0 ? '면제' : `${Number(n).toLocaleString('ko-KR')}원`);
+// 만든 날(한국 시간)을 M/D 로
+const md = ts => { const d = todayKST(new Date(ts)); return `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`; };
 const classLabel = c => (c ? `${c.day} ${c.time} · ${c.title}` : '반 없음');
 const field = (k, label, v, attrs = '') =>
   `<div class="field"><label for="ros-${k}">${label}</label><input id="ros-${k}" name="${k}" value="${escapeHtml(v ?? '')}" ${attrs} /><div class="error" data-err="${k}" hidden></div></div>`;
@@ -83,14 +85,15 @@ function rowsHtml() {
         <div class="line">${escapeHtml(`${s.school} ${s.grade}`.trim() || '-')} · ${escapeHtml(classLabel(cls))}</div>
         <div class="line">어머니 ${escapeHtml(maskPhone(s.mother_phone) || '-')}</div>
         ${ch ? `<label class="check"><input type="checkbox" data-paid="${ch.id}" ${ch.paid_on ? 'checked' : ''} />
-          ${won(ch.amount)}${ch.lessons < 4 ? ` (${ch.lessons}번 치)` : ''}${ch.paid_on ? ` · 입금 ${ch.paid_on.slice(5).replace('-', '/')}` : ch.amount === 0 ? '' : ' · <span class="unpaid">미납</span>'}</label>`
+          ${ch.amount === null || ch.amount === undefined ? '<strong class="unpaid">금액 미정</strong>' : won(ch.amount)}${ch.lessons < 4 ? ` (${ch.lessons}번 치)` : ''}${ch.paid_on ? ` · 입금 ${ch.paid_on.slice(5).replace('-', '/')}` : ch.amount === 0 ? '' : ' · <span class="unpaid">미납</span>'}</label>
+          ${ch.amount === null || ch.amount === undefined ? '<button class="btn-ghost" type="button" data-ros="open">금액 적기</button>' : ''}`
           : '<div class="line">수업료 기록 없음</div>'}
         ${s.status === 'left' && s.left_on && s.left_on <= yearAgo ? '<p class="error">퇴원한 지 1년이 지났어요. 삭제를 검토해 주세요.</p>' : ''}
       </div>`;
   }).join('');
 }
 
-function studentFields(s) {
+function studentFields(s, isNew = false) {
   return `
     <div class="grid2">
       ${field('name', '학생 이름', s.name, 'maxlength="30" autocomplete="off"')}
@@ -100,7 +103,7 @@ function studentFields(s) {
       ${field('cash_receipt_no', '현금영수증 번호 (숫자만)', s.cash_receipt_no, 'inputmode="numeric" maxlength="20" autocomplete="off"')}
       <div class="field"><label for="ros-class_id">반</label><select id="ros-class_id" name="class_id"><option value="">(반 없음)</option>${ros.data.classes.map(c => `<option value="${c.id}" ${c.id === s.class_id ? 'selected' : ''}>${escapeHtml(classLabel(c))}</option>`).join('')}</select></div>
       ${field('fee_override', '이 학생만의 4번 수업료 (비우면 반 금액, 0이면 면제)', s.fee_override ?? '', 'inputmode="numeric"')}
-      ${field('joined_on', '입학일', s.joined_on || todayKST(), 'type="date"')}
+      ${field('joined_on', '입학일', isNew ? (s.joined_on || todayKST()) : (s.joined_on || ''), 'type="date"')}
     </div>
     <div class="field"><label for="ros-memo">메모</label><textarea id="ros-memo" name="memo" maxlength="500">${escapeHtml(s.memo || '')}</textarea></div>`;
 }
@@ -111,7 +114,7 @@ function addHtml() {
     <div class="toolbar"><h2>학생 추가</h2><button class="btn-ghost" type="button" data-ros="back">목록으로</button></div>
     <form class="card" data-ros-form="new">
       ${p.name ? '<p class="hint">상담 신청에서 가져온 내용이에요. 확인하고 반을 골라 주세요.</p>' : ''}
-      ${studentFields({ name: p.name, school: p.school, grade: p.grade, mother_phone: p.mother_phone })}
+      ${studentFields({ name: p.name, school: p.school, grade: p.grade, mother_phone: p.mother_phone }, true)}
       <div class="box">
         <h4>첫 수업료</h4>
         <label class="check" style="margin-top:0"><input type="checkbox" id="ros-nofirst" /> 첫 수업료 없음 (이미 다니던 학생)</label>
@@ -131,7 +134,7 @@ function fillFirstCharge() {
   if (!form) return;
   const cls = ros.data.classes.find(c => String(c.id) === form.elements.class_id.value);
   const hint = document.getElementById('ros-first-hint');
-  if (!cls) { form.elements.first_lessons.value = ''; form.elements.first_amount.value = ''; form.dataset.joinRound = ''; hint.textContent = '반을 고르면 남은 횟수로 채워져요.'; return; }
+  if (!cls) { form.elements.first_lessons.value = ''; form.elements.first_amount.value = ''; form.dataset.joinRound = ''; form.dataset.seq = ''; hint.textContent = '반을 고르면 남은 횟수로 채워져요.'; return; }
   const override = form.elements.fee_override.value.trim();
   const fee = override !== '' && /^\d+$/.test(override) ? Number(override) : cls.fee_amount;
   const round = ros.data.rounds.find(r => r.class_id === cls.id && r.seq === cls.cycle_no + 1);
@@ -139,9 +142,12 @@ function fillFirstCharge() {
   form.elements.first_lessons.value = fc.lessons;
   form.elements.first_amount.value = fc.amount ?? '';
   form.dataset.joinRound = fc.joinRound ? String(round.id) : '';
+  form.dataset.seq = String(fc.joinRound ? round.seq : chargeSeq({ noticeNo: cls.notice_no, cycleNo: cls.cycle_no }));
   hint.textContent = fc.joinRound
     ? '이 반은 다음 4번 수업료 안내가 이미 나갔어요. 같은 회차에 4번 치로 넣어요.'
-    : `이 반의 마지막 공지가 #${cls.notice_no || '없음'}이라 남은 ${fc.lessons}번 치로 계산했어요. 고칠 수 있어요.`;
+    : !cls.notice_no
+      ? '이 반은 아직 공지가 없어 4번 치로 계산했어요. 고칠 수 있어요.'
+      : `이 반의 마지막 공지가 #${cls.notice_no}이라 남은 ${fc.lessons}번 치로 계산했어요. 고칠 수 있어요.`;
 }
 
 function detailHtml() {
@@ -163,10 +169,9 @@ function detailHtml() {
     <div class="toolbar"><h2>수업료 기록</h2></div>
     ${addChargeHtml(s)}
     <div class="list">${charges.map(ch => {
-      const round = ros.data.rounds.find(r => r.id === ch.round_id);
       const cls = ros.data.classes.find(c => c.id === ch.class_id);
       return `<div class="card" data-charge="${ch.id}">
-        <div class="line"><strong>${round ? `${round.seq}회차` : '첫 수업료'}</strong> · ${ch.lessons}번 치 · ${escapeHtml(classLabel(cls))}</div>
+        <div class="line"><strong>${ch.round_id ? `${md(ch.created_at)} 수업료` : '첫 수업료'}</strong> · ${ch.lessons}번 치 · ${escapeHtml(classLabel(cls))}</div>
         <div class="grid2">
           <div class="field"><label>금액 (원)</label><input name="amount" inputmode="numeric" value="${ch.amount ?? ''}" /></div>
           <div class="field"><label>입금일 (비우면 미납)</label><input name="paid_on" type="date" value="${ch.paid_on ?? ''}" /></div>
@@ -246,7 +251,9 @@ async function onClick(e, panel) {
       if (amountStr !== '' && !/^\d+$/.test(amountStr)) errs.amount = '숫자로 써 주세요. 모르면 비워 두세요.';
       showErrors(box, errs);
       if (Object.keys(errs).length || !s?.class_id) return;
-      const { error } = await sb.from('fee_charges').insert({ student_id: s.id, class_id: s.class_id, round_id: null, lessons: Number(lessonsStr), amount: amountStr === '' ? null : Number(amountStr) });
+      const cls = ros.data.classes.find(c => c.id === s.class_id);
+      const seq = cls ? chargeSeq({ noticeNo: cls.notice_no, cycleNo: cls.cycle_no }) : null;
+      const { error } = await sb.from('fee_charges').insert({ student_id: s.id, class_id: s.class_id, round_id: null, seq, lessons: Number(lessonsStr), amount: amountStr === '' ? null : Number(amountStr) });
       if (error) { fail(error, '수업료 기록을 추가하지 못했어요.'); return; }
       toast('수업료 기록을 추가했어요'); rerender();
     } else if (act === 'charge-save') {
@@ -291,6 +298,7 @@ async function onSubmit(e, panel) {
     if (!noFirst && value.class_id) {
       const { error: e2 } = await sb.from('fee_charges').insert({
         student_id: st.id, class_id: value.class_id, round_id: form.dataset.joinRound ? Number(form.dataset.joinRound) : null,
+        seq: form.dataset.seq === '' || form.dataset.seq === undefined ? null : Number(form.dataset.seq),
         lessons: Number(lessonsStr), amount: amountStr === '' ? null : Number(amountStr)
       });
       if (e2) {

@@ -3,7 +3,7 @@ import { escapeHtml, resizeTotal, randomParentCode, MAX_STEPS, formatPhone, isBl
 import { loadSchedule, scheduleFor } from './admin-schedule.js';
 import { renderLibraryTab } from './admin-library.js';
 import { openPreview } from './admin-preview.js';
-import { renderComposeTab } from './admin-compose.js';
+import { renderComposeTab, resetComposeOnEnter } from './admin-compose.js';
 import { renderCalendarTab } from './admin-calendar.js';
 import { renderRosterTab } from './admin-roster.js';
 
@@ -63,7 +63,11 @@ export async function refreshConsultCount() {
 }
 
 // ---------- 틀 ----------
+let shownTab = null;
 export function renderShell() {
+  // 다른 탭에서 [공지 만들기]로 들어올 때만 번호·차시·날짜·고치던 글을 새로 잡는다 (반은 그대로)
+  if (state.tab === 'compose' && shownTab !== 'compose') resetComposeOnEnter();
+  shownTab = state.tab;
   app.innerHTML = `
     <header class="top">
       <div class="wrap">
@@ -439,7 +443,8 @@ async function addClass() {
 }
 
 async function deleteClass(c) {
-  if (!confirm(`"${c.title}" 반을 삭제할까요? 차시 안내·보낸 공지·수업 사진도 함께 지워지고 되돌릴 수 없어요.\n잠시 내리기만 하려면 "홈페이지에 보이기"를 끄세요.`)) return;
+  if (!confirm(`"${c.title}" 반을 삭제할까요? 차시 안내·보낸 공지·수업 사진도 함께 지워지고 되돌릴 수 없어요.\n이 반 학생들은 '반 없음'이 돼요.
+잠시 내리기만 하려면 "홈페이지에 보이기"를 끄세요.`)) return;
   const { data: fr, error: e0 } = await sb.from('fee_rounds').select('id').eq('class_id', c.id).limit(1);
   if (e0) { fail(e0, '삭제하지 못했어요.'); return; }
   if (fr.length) { toast('수업료 기록이 있는 반은 지울 수 없어요. 숨기기(홈페이지에 보이기 끄기)를 써 주세요.'); return; }
@@ -468,7 +473,8 @@ async function onClassClick(e) {
     btn.disabled = true;
     const res = act === 'due-step'
       ? await sb.from('classes').update({ current_step: Number(btn.dataset.step) }).eq('id', id)
-      : await sb.from('class_days').insert({ class_id: id, date: btn.dataset.date, kind: 'off' });
+      : await sb.from('class_days').delete().eq('class_id', id).eq('date', btn.dataset.date)
+        .then(r => (r.error ? r : sb.from('class_days').insert({ class_id: id, date: btn.dataset.date, kind: 'off' })));
     if (res.error) { btn.disabled = false; fail(res.error); return; }
     toast(act === 'due-step' ? '진도를 넘겼어요. 그 차시 안내가 학부모님께 보여요.' : '휴강으로 바꿨어요. 뒤 차시 날짜가 한 주씩 밀려요.');
     renderShell();

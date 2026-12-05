@@ -5,6 +5,12 @@ import { escapeHtml, koreanDate, nextNoticeNo, feeAutoChecked, todayKST, compose
 const KINDS = [['now', '이번 시간'], ['next', '다음 시간'], ['prep', '준비물']];
 const cmp = { classId: null, step: null, dateText: null, draft: null, ctx: null, uploading: false, noticeNo: null, feeBlockId: null };
 const bound = new WeakSet();
+const NO_FEE_NOTE = " 이 반 4번 수업료가 비어 있어 '금액 미정'으로 만들었어요. [반 관리]에서 넣어 주세요.";
+
+// 다른 탭에서 들어올 때 부른다: 반만 두고 공지 번호·차시·날짜·고치던 글은 새로 잡는다
+export function resetComposeOnEnter() {
+  cmp.noticeNo = null; cmp.step = null; cmp.dateText = null; cmp.draft = null;
+}
 
 export async function renderComposeTab(panel) {
   panel.innerHTML = '<p class="empty">불러오는 중…</p>';
@@ -98,7 +104,8 @@ export async function renderComposeTab(panel) {
       <label class="check" style="margin-top:0"><input type="checkbox" id="cmp-fee" ${feeOn ? 'checked' : ''} /> 이번 공지에 수업료 안내 넣기${feeAutoChecked(cmp.noticeNo) ? ' (#4라 자동 체크)' : ''}</label>
       ${feeBlocks.length > 1 ? `<div class="field"><label for="cmp-fee-block">어떤 문구</label><select id="cmp-fee-block">${feeBlocks.map(b => `<option value="${b.id}" ${b.id === cmp.feeBlockId ? 'selected' : ''}>${escapeHtml(b.title)}</option>`).join('')}</select></div>` : ''}
       <p class="hint">${escapeHtml(feeBlocks.find(b => b.id === cmp.feeBlockId)?.body ?? '')}</p>
-      <p class="hint">넣어서 기록하면 이 반 학생들에게 ${cmp.noticeNo === 4 ? '다음 4번' : '이번 회차'} 수업료 칸이 "미납"으로 생겨요(이미 있으면 새로 생기지 않아요).</p>`
+      <p class="hint">넣어서 기록하면 이 반 학생들에게 ${cmp.noticeNo === 4 ? '다음 4번' : '이번 회차'} 수업료 칸이 "미납"으로 생겨요(이미 있으면 새로 생기지 않아요).</p>
+      ${c.fee_amount === null || c.fee_amount === undefined ? `<p class="hint">${NO_FEE_NOTE.trim()}</p>` : ''}`
       : '<p class="hint">[공지 저장소]의 "수업료 공지 문구"에 문구를 저장하면 여기서 넣을 수 있어요.</p>'}
     </div>
 
@@ -223,6 +230,11 @@ async function runComposeAction(btn, panel) {
     const todayStr = todayKST();
     const sentToday = cmp.ctx.sent.some(x => todayKST(new Date(x.created_at)) === todayStr);
     const resend = sentToday && d.noticeNo === c.notice_no && confirm('오늘 이 반에 이미 기록한 공지가 있어요.\n다시 보낸 같은 공지인가요?\n\n[확인] 다시 보낸 공지 (공지 번호를 넘기지 않아요)\n[취소] 새 공지로 기록');
+    if (!resend && d.noticeNo === c.notice_no
+      && !confirm(`지난 공지와 같은 #${d.noticeNo}이에요. 새 공지로 기록하면 공지 번호가 다시 셈해져요. 그래도 기록할까요?`)) {
+      toast('복사만 하고 기록하지 않았어요');
+      return;
+    }
     const { data: rec, error: e1 } = await sb.rpc('record_notice', {
       p_class_id: c.id, p_book_step: step, p_notice_no: d.noticeNo, p_body: text, p_with_fee: d.fee, p_resend: resend
     });
@@ -232,7 +244,8 @@ async function runComposeAction(btn, panel) {
       if (e2) console.error(e2);
     }
     cmp.noticeNo = null; cmp.dateText = null;
-    const doneMsg = rec?.charges ? `복사하고 기록했어요. 수업료 칸 ${rec.charges}개를 만들었어요.` : '복사하고 기록했어요. 단톡방에 붙여 넣으세요.';
+    const noFee = d.fee && (c.fee_amount === null || c.fee_amount === undefined) ? NO_FEE_NOTE : '';
+    const doneMsg = (rec?.charges ? `복사하고 기록했어요. 수업료 칸 ${rec.charges}개를 만들었어요.` : '복사하고 기록했어요. 단톡방에 붙여 넣으세요.') + noFee;
     // 과정 안내가 아직 없을 때만 "이번 시간" 글을 과정 안내로 저장한다 (이미 있으면 그대로 둔다)
     if (c.course_id && !isBlankNote(nowText)) {
       const { data: had, error: e0 } = await sb.from('course_guides').select('step').eq('course_id', c.course_id).eq('step', step);
