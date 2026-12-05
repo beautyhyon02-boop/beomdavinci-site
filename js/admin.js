@@ -114,6 +114,9 @@ async function renderClassesTab(panel) {
   });
 }
 
+// [반 정보 고치기]로 열어 둔 반 (다시 그려도 열린 채로 둔다)
+const openEdit = new Set();
+
 function field(id, key, label, value, attrs = '') {
   return `<div class="field"><label for="${key}-${id}">${label}</label><input id="${key}-${id}" name="${key}" value="${escapeHtml(value ?? '')}" ${attrs} /></div>`;
 }
@@ -128,31 +131,17 @@ function classCardHtml(c) {
     `<option value="${co.id}" ${co.id === c.course_id ? 'selected' : ''}>${escapeHtml(co.name)}</option>`).join('') + `<option value="${NEW_COURSE}">+ 새 과정 추가</option>`;
   return `
   <article class="card class-card" data-id="${c.id}">
-    <h3>${escapeHtml(c.title || '제목 없음')}</h3>
-    <p class="meta">${escapeHtml(c.day)} ${escapeHtml(c.time)} · ${c.is_visible ? '홈페이지에 보임' : '숨김'}</p>
-
-    <div class="box">
-      <h4>진도</h4>
-      <div class="steps">${steps}</div>
-      <div class="total-row">
-        <button class="round" type="button" data-act="total" data-delta="-1" aria-label="전체 차시 하나 줄이기">−</button>
-        <strong>전체 ${c.total_steps}차시</strong>
-        <button class="round" type="button" data-act="total" data-delta="1" aria-label="전체 차시 하나 늘리기">+</button>
+    <div class="card-head">
+      <div>
+        <h3>${escapeHtml(c.title || '제목 없음')}</h3>
+        <p class="meta">${escapeHtml(c.day)} ${escapeHtml(c.time)} · ${c.is_visible ? '홈페이지에 보임' : '숨김'}</p>
       </div>
-      <div class="field">
-        <label for="note-${c.id}">${c.current_step > 0 ? `${c.current_step}차시 안내 직접 고치기 (보통은 [공지 만들기]에서 자동 저장)` : '개강 전에는 차시 안내가 없어요'}</label>
-        <textarea id="note-${c.id}" ${c.current_step > 0 ? '' : 'disabled'}>${escapeHtml(note)}</textarea>
-      </div>
-      <div class="actions">
-        <button class="btn" type="button" data-act="note" ${c.current_step > 0 ? '' : 'disabled'}>안내 저장</button>
-        <button class="btn-ghost" type="button" data-act="unlock">코드 잠금 풀기</button>
-      </div>
+      <button class="btn-ghost" type="button" data-act="edit-toggle" aria-expanded="${openEdit.has(c.id)}">${openEdit.has(c.id) ? '고치기 닫기' : '반 정보 고치기'}</button>
     </div>
 
-    ${consentBoxHtml(c)}
-
-    <form class="box" data-form>
-      <h4>반 정보</h4>
+    <form class="box" data-form ${openEdit.has(c.id) ? '' : 'hidden'}>
+      <h4>반 정보 고치기</h4>
+      <p class="hint">요일·시간·제목·정원 등을 고친 뒤 맨 아래 [반 정보 저장]을 눌러 주세요.</p>
       <div class="grid3">
         ${field(c.id, 'day', '요일', c.day)}
         ${field(c.id, 'time', '시간', c.time)}
@@ -185,9 +174,31 @@ function classCardHtml(c) {
       <div class="error" data-form-error hidden></div>
       <div class="actions">
         <button class="btn" type="submit">반 정보 저장</button>
+        <button class="btn-ghost" type="button" data-act="edit-cancel">저장하지 않고 닫기</button>
         <button class="btn-danger" type="button" data-act="delete">이 반 삭제</button>
       </div>
     </form>
+
+    <div class="box">
+      <h4>진도</h4>
+      <div class="steps">${steps}</div>
+      <div class="total-row">
+        <button class="round" type="button" data-act="total" data-delta="-1" aria-label="전체 차시 하나 줄이기">−</button>
+        <strong>전체 ${c.total_steps}차시</strong>
+        <button class="round" type="button" data-act="total" data-delta="1" aria-label="전체 차시 하나 늘리기">+</button>
+      </div>
+      <div class="field">
+        <label for="note-${c.id}">${c.current_step > 0 ? `${c.current_step}차시 안내 직접 고치기 (보통은 [공지 만들기]에서 자동 저장)` : '개강 전에는 차시 안내가 없어요'}</label>
+        <textarea id="note-${c.id}" ${c.current_step > 0 ? '' : 'disabled'}>${escapeHtml(note)}</textarea>
+      </div>
+      <div class="actions">
+        <button class="btn" type="button" data-act="note" ${c.current_step > 0 ? '' : 'disabled'}>안내 저장</button>
+        <button class="btn-ghost" type="button" data-act="unlock">코드 잠금 풀기</button>
+      </div>
+    </div>
+
+    ${consentBoxHtml(c)}
+
   </article>`;
 }
 
@@ -326,12 +337,13 @@ async function addCourse(form) {
 async function addClass() {
   const used = new Set(state.classes.map(c => c.parent_code));
   const minOrder = state.classes.length ? Math.min(...state.classes.map(c => c.sort_order)) : 1;
-  const { error } = await sb.from('classes').insert({
+  const { data: created, error } = await sb.from('classes').insert({
     day: '요일', time: '시간', type: '탐구반', title: '새 반 제목', subtitle: '반 소개를 입력해 주세요.',
     curriculum: [], total_steps: 9, current_step: 0, capacity: null, enrolled: 0, fee_every: 4,
     is_visible: false, sort_order: minOrder - 1, parent_code: randomParentCode(used)
-  });
+  }).select('id').single();
   if (error) { fail(error, '반을 추가하지 못했어요.'); return; }
+  openEdit.add(created.id);
   toast('새 반을 맨 위에 숨김 상태로 추가했어요. 내용을 채우고 "홈페이지에 보이기"를 켜 주세요.');
   renderShell();
 }
@@ -363,7 +375,25 @@ async function onClassClick(e) {
   if (!card) return;
   const c = state.classes.find(x => String(x.id) === card.dataset.id);
   if (!c) return;
-  if (act === 'step') {
+  if (act === 'edit-toggle') {
+    const form = card.querySelector('[data-form]');
+    if (form.hidden) {
+      openEdit.add(c.id);
+      form.hidden = false;
+      btn.textContent = '고치기 닫기';
+      btn.setAttribute('aria-expanded', 'true');
+      form.elements.day.focus();
+    } else {
+      openEdit.delete(c.id);
+      form.hidden = true;
+      btn.textContent = '반 정보 고치기';
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  } else if (act === 'edit-cancel') {
+    openEdit.delete(c.id);
+    replaceCard(c, { keepForm: false });
+    document.querySelector(`.class-card[data-id="${c.id}"] [data-act=edit-toggle]`)?.focus();
+  } else if (act === 'step') {
     await updateClass(c.id, { current_step: Number(btn.dataset.step) }, '진도를 바꿨어요');
   } else if (act === 'total') {
     const next = resizeTotal(c.current_step, c.total_steps, Number(btn.dataset.delta));
@@ -408,7 +438,9 @@ async function onClassSubmit(e) {
   const errEl = form.querySelector('[data-form-error]');
   if (error) { errEl.hidden = false; errEl.textContent = error; return; }
   errEl.hidden = true;
-  await updateClass(id, patch, '반 정보를 저장했어요', { keepForm: false });
+  openEdit.delete(id);
+  const saved = await updateClass(id, patch, '반 정보를 저장했어요', { keepForm: false });
+  if (!saved) openEdit.add(id);
 }
 
 // ---------- 상담 신청 ----------
