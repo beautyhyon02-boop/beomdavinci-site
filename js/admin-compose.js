@@ -3,7 +3,7 @@ import { loadSchedule, scheduleFor } from './admin-schedule.js';
 import { escapeHtml, koreanDate, nextNoticeNo, feeAutoChecked, todayKST, composeNotice, fitSize, MAX_PHOTOS_PER_UPLOAD, isBlankNote, effectiveNote } from './logic.js';
 
 const KINDS = [['now', '이번 시간'], ['next', '다음 시간'], ['prep', '준비물']];
-const cmp = { classId: null, step: null, dateText: null, draft: null, ctx: null, uploading: false, noticeNo: null, fee: null, feeBlockId: null };
+const cmp = { classId: null, step: null, dateText: null, draft: null, ctx: null, uploading: false, noticeNo: null, feeBlockId: null };
 const bound = new WeakSet();
 
 export async function renderComposeTab(panel) {
@@ -12,7 +12,7 @@ export async function renderComposeTab(panel) {
   if (cls.error) { panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; fail(cls.error, '반 목록을 불러오지 못했어요.'); return; }
   const classes = cls.data;
   if (!classes.length) { panel.innerHTML = '<p class="empty">먼저 [반 관리]에서 반을 추가해 주세요.</p>'; return; }
-  if (!classes.some(c => c.id === cmp.classId)) { cmp.classId = classes[0].id; cmp.step = null; cmp.draft = null; cmp.noticeNo = null; cmp.fee = null; cmp.feeBlockId = null; cmp.dateText = null; }
+  if (!classes.some(c => c.id === cmp.classId)) { cmp.classId = classes[0].id; cmp.step = null; cmp.draft = null; cmp.noticeNo = null; cmp.feeBlockId = null; cmp.dateText = null; }
   const c = classes.find(x => x.id === cmp.classId);
   if (cmp.step === null || cmp.step > c.total_steps) cmp.step = Math.max(1, c.current_step || 1);
   if (cmp.noticeNo === null) cmp.noticeNo = nextNoticeNo(c.notice_no);
@@ -48,7 +48,7 @@ export async function renderComposeTab(panel) {
   const draft = cmp.draft;
   const feeBlocks = blocks.filter(b => b.is_fee);
   const otherBlocks = blocks.filter(b => !b.is_fee);
-  if (cmp.feeBlockId === null) cmp.feeBlockId = feeBlocks.some(b => b.id === c.fee_block_id) ? c.fee_block_id : (feeBlocks[0]?.id ?? null);
+  if (!feeBlocks.some(b => b.id === cmp.feeBlockId)) cmp.feeBlockId = feeBlocks.some(b => b.id === c.fee_block_id) ? c.fee_block_id : (feeBlocks[0]?.id ?? null);
   const feeOn = draft ? draft.fee : feeAutoChecked(cmp.noticeNo);
 
   let photoUrls = [];
@@ -156,9 +156,8 @@ function stillCurrent(panel, classId, step) {
   return panel.isConnected && cmp.classId === classId && cmp.step === step;
 }
 
-function currentText() {
+function currentText(d = readDraft()) {
   const ctx = cmp.ctx;
-  const d = readDraft();
   return composeNotice({
     dateText: document.getElementById('cmp-date').value.trim(),
     step: d.noticeNo, now: d.now, next: d.next, prep: d.prep,
@@ -177,7 +176,7 @@ function updatePreview() {
 function onComposeChange(e, panel) {
   const t = e.target;
   const ctx = cmp.ctx;
-  if (t.id === 'cmp-class') { cmp.classId = Number(t.value); cmp.step = null; cmp.draft = null; cmp.noticeNo = null; cmp.fee = null; cmp.feeBlockId = null; cmp.dateText = null; renderComposeTab(panel); return; }
+  if (t.id === 'cmp-class') { cmp.classId = Number(t.value); cmp.step = null; cmp.draft = null; cmp.noticeNo = null; cmp.feeBlockId = null; cmp.dateText = null; renderComposeTab(panel); return; }
   if (t.id === 'cmp-step') { cmp.step = Number(t.value); cmp.draft = null; cmp.dateText = null; renderComposeTab(panel); return; }
   if (t.id === 'cmp-no') { cmp.noticeNo = Number(t.value); cmp.draft = readDraft(); cmp.draft.fee = feeAutoChecked(cmp.noticeNo); renderComposeTab(panel); return; }
   if (t.id === 'cmp-fee-block') { cmp.feeBlockId = Number(t.value); cmp.draft = readDraft(); renderComposeTab(panel); return; }
@@ -217,13 +216,13 @@ async function runComposeAction(btn, panel) {
     if (stillCurrent(panel, c.id, step)) renderComposeTab(panel);
   } else if (act === 'copy') {
     const step = cmp.step;
-    const text = currentText();
-    try { await navigator.clipboard.writeText(text); } catch { window.prompt('아래 공지를 복사해 주세요.', text); }
     const d = readDraft();
+    const text = currentText(d);
+    try { await navigator.clipboard.writeText(text); } catch { window.prompt('아래 공지를 복사해 주세요.', text); }
     const nowText = d.now.trim();
     const todayStr = todayKST();
     const sentToday = cmp.ctx.sent.some(x => todayKST(new Date(x.created_at)) === todayStr);
-    const resend = sentToday && confirm('오늘 이 반에 이미 기록한 공지가 있어요.\n다시 보낸 같은 공지인가요?\n\n[확인] 다시 보낸 공지 (공지 번호를 넘기지 않아요)\n[취소] 새 공지로 기록');
+    const resend = sentToday && d.noticeNo === c.notice_no && confirm('오늘 이 반에 이미 기록한 공지가 있어요.\n다시 보낸 같은 공지인가요?\n\n[확인] 다시 보낸 공지 (공지 번호를 넘기지 않아요)\n[취소] 새 공지로 기록');
     const { data: rec, error: e1 } = await sb.rpc('record_notice', {
       p_class_id: c.id, p_book_step: step, p_notice_no: d.noticeNo, p_body: text, p_with_fee: d.fee, p_resend: resend
     });
