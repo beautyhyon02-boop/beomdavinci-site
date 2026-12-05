@@ -100,7 +100,7 @@ export function feeAutoChecked(noticeNo) {
 export function firstCharge({ noticeNo, fee, roundReady }) {
   const no = Number(noticeNo) || 0;
   const lessons = no >= 1 && no <= 3 ? 4 - no : 4;
-  const amount = fee === null || fee === undefined || fee === '' ? null : Math.round((Number(fee) * lessons) / 4 / 10) * 10;
+  const amount = fee === null || fee === undefined || fee === '' || !Number.isFinite(Number(fee)) ? null : Math.round((Number(fee) * lessons) / 4 / 10) * 10;
   return { lessons, amount, joinRound: no === 4 && !!roundReady };
 }
 
@@ -117,8 +117,13 @@ export function maskReceipt(v) {
   return d.length <= 4 ? '****' : `${'*'.repeat(d.length - 4)}${d.slice(-4)}`;
 }
 
+function isRealDate(iso) {
+  const d = new Date(`${iso}T12:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
+}
+
 const STUDENT_LIMITS = { name: 30, school: 40, grade: 20, memo: 500 };
-export function validateStudent(input) {
+export function validateStudent(input = {}) {
   const s = k => String(input[k] ?? '').trim();
   const feeStr = s('fee_override');
   const value = {
@@ -136,7 +141,7 @@ export function validateStudent(input) {
   if (value.mother_phone && !/^01\d{8,9}$/.test(value.mother_phone)) errors.mother_phone = '휴대폰 번호를 정확히 입력해 주세요.';
   if (value.cash_receipt_no && !/^\d{8,20}$/.test(value.cash_receipt_no)) errors.cash_receipt_no = '숫자 8~20자리로 입력해 주세요.';
   if (feeStr !== '' && (!/^\d+$/.test(feeStr) || value.fee_override > 10000000)) errors.fee_override = '0 이상의 숫자로 쓰거나 비워 주세요.';
-  if (value.joined_on && !/^\d{4}-\d{2}-\d{2}$/.test(value.joined_on)) errors.joined_on = '날짜를 골라 주세요.';
+  if (value.joined_on && (!/^\d{4}-\d{2}-\d{2}$/.test(value.joined_on) || !isRealDate(value.joined_on))) errors.joined_on = '날짜를 골라 주세요.';
   return { value, errors };
 }
 
@@ -172,8 +177,15 @@ export function lessonSchedule({ startDate, totalSteps, holidays = {}, offs = []
       lessons.push({ step: lessons.length + 1, date: extra[ei++], extra: true });
     }
     if (lessons.length >= totalSteps) break;
-    if (extra[ei] === cand) ei++; // 정규 수업일과 같은 날의 보강은 따로 세지 않는다
     const hol = holidays[cand];
+    if (extra[ei] === cand) {
+      ei++; // 정규 수업일과 같은 날의 보강은 따로 세지 않되, 쉬는 날에 넣은 보강은 수업으로 센다
+      if (off.has(cand) || (hol && !on.has(cand))) {
+        lessons.push({ step: lessons.length + 1, date: cand, extra: true });
+        cand = addDays(cand, 7);
+        continue;
+      }
+    }
     if (off.has(cand)) breaks.push({ date: cand, reason: '휴강' });
     else if (hol && !on.has(cand)) breaks.push({ date: cand, reason: `${hol} 휴강` });
     else lessons.push({ step: lessons.length + 1, date: cand });

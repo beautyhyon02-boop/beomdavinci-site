@@ -198,3 +198,15 @@ test('dueLesson·monthsNeedingBreak', async () => {
     offDates: ['2027-01-16'], checked: new Set(['2027-02']), today: '2026-12-20', ahead: 3
   }), ['2026-12', '2027-03']);
 });
+
+test('보완: validateStudent 기본값·실제 날짜, firstCharge 숫자 아님, 휴강일에 넣은 보강', async () => {
+  const { validateStudent, firstCharge, lessonSchedule } = await import('../js/logic.js');
+  assert.ok(validateStudent().errors.name);
+  assert.ok(validateStudent({ name: '학생A', joined_on: '2026-13-45' }).errors.joined_on);
+  assert.ok(validateStudent({ name: '학생A', joined_on: '2026-02-30' }).errors.joined_on);
+  assert.deepEqual(validateStudent({ name: '학생A', joined_on: '2026-02-28' }).errors, {});
+  assert.equal(firstCharge({ noticeNo: 2, fee: 'abc', roundReady: false }).amount, null);
+  const r = lessonSchedule({ startDate: '2026-12-05', totalSteps: 3, offs: ['2026-12-12'], extras: ['2026-12-12'] });
+  assert.deepEqual(r.lessons.map(l => [l.date, !!l.extra]), [['2026-12-05', false], ['2026-12-12', true], ['2026-12-19', false]]);
+  assert.deepEqual(r.breaks, []);
+});
