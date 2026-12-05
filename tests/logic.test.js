@@ -123,3 +123,78 @@ test('isBlankNote·effectiveNote: 날짜 한 줄은 내용 없음, 반만의 안
   assert.equal(effectiveNote('반 글', '과정 글'), '반 글');
   assert.equal(effectiveNote(undefined, undefined), '');
 });
+
+test('nextNoticeNo·feeAutoChecked: #1~#4 반복, #4만 자동 체크', async () => {
+  const { nextNoticeNo, feeAutoChecked } = await import('../js/logic.js');
+  assert.deepEqual([0, 1, 2, 3, 4].map(nextNoticeNo), [1, 2, 3, 4, 1]);
+  assert.equal(nextNoticeNo(undefined), 1);
+  assert.deepEqual([1, 2, 3, 4].map(feeAutoChecked), [false, false, false, true]);
+});
+
+test('firstCharge: 남은 횟수만큼, #4 뒤 회차가 있으면 그 회차에 4번 치', async () => {
+  const { firstCharge } = await import('../js/logic.js');
+  assert.deepEqual(firstCharge({ noticeNo: 2, fee: 10000, roundReady: false }), { lessons: 2, amount: 5000, joinRound: false });
+  assert.deepEqual(firstCharge({ noticeNo: 1, fee: 10000, roundReady: false }), { lessons: 3, amount: 7500, joinRound: false });
+  assert.deepEqual(firstCharge({ noticeNo: 3, fee: 10010, roundReady: false }), { lessons: 1, amount: 2500, joinRound: false });
+  assert.deepEqual(firstCharge({ noticeNo: 0, fee: 10000, roundReady: false }), { lessons: 4, amount: 10000, joinRound: false });
+  assert.deepEqual(firstCharge({ noticeNo: 4, fee: 10000, roundReady: true }), { lessons: 4, amount: 10000, joinRound: true });
+  assert.deepEqual(firstCharge({ noticeNo: 4, fee: 10000, roundReady: false }), { lessons: 4, amount: 10000, joinRound: false });
+  assert.deepEqual(firstCharge({ noticeNo: 2, fee: null, roundReady: false }), { lessons: 2, amount: null, joinRound: false });
+});
+
+test('maskPhone·maskReceipt: 가운데·앞자리를 가린다', async () => {
+  const { maskPhone, maskReceipt } = await import('../js/logic.js');
+  assert.equal(maskPhone('01012345678'), '010-****-5678');
+  assert.equal(maskPhone('0101235678'), '010-****-5678');
+  assert.equal(maskPhone(''), '');
+  assert.equal(maskReceipt('01012345678'), '*******5678');
+  assert.equal(maskReceipt('123'), '****');
+  assert.equal(maskReceipt(null), '');
+});
+
+test('validateStudent: 이름 필수, 연락처·영수증 번호·금액·날짜 꼴', async () => {
+  const { validateStudent } = await import('../js/logic.js');
+  const ok = validateStudent({ name: ' 학생A ', school: '가학교', grade: '5학년', mother_phone: '010-1234-5678', cash_receipt_no: '010 1234 5678', class_id: '3', fee_override: '', joined_on: '2026-12-05', memo: '' });
+  assert.deepEqual(ok.errors, {});
+  assert.deepEqual(ok.value, { name: '학생A', school: '가학교', grade: '5학년', mother_phone: '01012345678', cash_receipt_no: '01012345678', class_id: 3, fee_override: null, joined_on: '2026-12-05', memo: '' });
+  const bad = validateStudent({ name: '', mother_phone: '02-123', cash_receipt_no: '12', fee_override: '-1', joined_on: '2026/12/05', class_id: '' });
+  assert.deepEqual(Object.keys(bad.errors).sort(), ['cash_receipt_no', 'fee_override', 'joined_on', 'mother_phone', 'name']);
+  assert.equal(validateStudent({ name: '학생B', fee_override: '0' }).value.fee_override, 0);
+  assert.equal(validateStudent({ name: '학생B' }).value.joined_on, null);
+});
+
+test('날짜 도우미: 한국 시간 오늘, 날짜 더하기, 요일, 월일', async () => {
+  const { todayKST, addDays, weekdayKo, mdKo } = await import('../js/logic.js');
+  assert.equal(todayKST(new Date('2026-12-05T16:30:00Z')), '2026-12-06');
+  assert.equal(todayKST(new Date('2026-12-05T14:59:00Z')), '2026-12-05');
+  assert.equal(addDays('2026-12-29', 7), '2027-01-05');
+  assert.equal(addDays('2026-03-01', -1), '2026-02-28');
+  assert.equal(weekdayKo('2026-12-05'), '토');
+  assert.equal(mdKo('2026-01-09'), '1월 9일');
+});
+
+test('lessonSchedule: 주 1회, 공휴일·휴강 건너뛰기, 보강, 공휴일 수업함', async () => {
+  const { lessonSchedule } = await import('../js/logic.js');
+  const base = { startDate: '2026-12-05', totalSteps: 4, holidays: { '2026-12-26': '테스트공휴일' } };
+  const a = lessonSchedule({ ...base, offs: ['2026-12-12'] });
+  assert.deepEqual(a.lessons.map(l => l.date), ['2026-12-05', '2026-12-19', '2027-01-02', '2027-01-09']);
+  assert.deepEqual(a.breaks, [{ date: '2026-12-12', reason: '휴강' }, { date: '2026-12-26', reason: '테스트공휴일 휴강' }]);
+  const b = lessonSchedule({ ...base, ons: ['2026-12-26'], extras: ['2026-12-08'] });
+  assert.deepEqual(b.lessons.map(l => [l.step, l.date, !!l.extra]), [[1, '2026-12-05', false], [2, '2026-12-08', true], [3, '2026-12-12', false], [4, '2026-12-19', false]]);
+  assert.deepEqual(lessonSchedule({ ...base, startDate: null }), { lessons: [], breaks: [] });
+  const c = lessonSchedule({ startDate: '2026-12-05', totalSteps: 3, offs: Array.from({ length: 300 }, (_, i) => { const d = new Date(Date.UTC(2026, 11, 5 + 7 * i)); return d.toISOString().slice(0, 10); }) });
+  assert.equal(c.lessons.length, 0);
+  assert.equal(c.breaks.length, 200);
+});
+
+test('dueLesson·monthsNeedingBreak', async () => {
+  const { dueLesson, monthsNeedingBreak } = await import('../js/logic.js');
+  const lessons = [{ step: 1, date: '2026-12-05' }, { step: 2, date: '2026-12-12' }, { step: 3, date: '2026-12-19' }];
+  assert.deepEqual(dueLesson(lessons, 1, '2026-12-12'), { step: 2, date: '2026-12-12' });
+  assert.equal(dueLesson(lessons, 2, '2026-12-12'), null);
+  assert.deepEqual(dueLesson(lessons, 0, '2026-12-30'), { step: 1, date: '2026-12-05' });
+  assert.deepEqual(monthsNeedingBreak({
+    lessonDates: ['2026-12-05', '2027-01-09', '2027-02-06', '2027-03-06', '2027-04-03'],
+    offDates: ['2027-01-16'], checked: new Set(['2027-02']), today: '2026-12-20', ahead: 3
+  }), ['2026-12', '2027-03']);
+});

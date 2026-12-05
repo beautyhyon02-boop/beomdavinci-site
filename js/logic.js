@@ -85,6 +85,119 @@ export function validateConsult(input) {
   return { value, errors };
 }
 
+// ---------- 2단계: 공지 번호·수업료 ----------
+export function nextNoticeNo(last) {
+  const n = Number(last) || 0;
+  return n >= 1 && n <= 3 ? n + 1 : 1;
+}
+
+export function feeAutoChecked(noticeNo) {
+  return Number(noticeNo) === 4;
+}
+
+// 새 학생 첫 수업료: 반의 마지막 공지 번호가 #4이고 다음 회차 수업료가 이미 있으면 그 회차에 4번 치,
+// 아니면 남은 횟수(#1→3, #2→2, #3→1, 없음·#4→4) × 4번 수업료 ÷ 4 (10원 단위 반올림)
+export function firstCharge({ noticeNo, fee, roundReady }) {
+  const no = Number(noticeNo) || 0;
+  const lessons = no >= 1 && no <= 3 ? 4 - no : 4;
+  const amount = fee === null || fee === undefined || fee === '' ? null : Math.round((Number(fee) * lessons) / 4 / 10) * 10;
+  return { lessons, amount, joinRound: no === 4 && !!roundReady };
+}
+
+export function maskPhone(p) {
+  const d = normalizePhone(p);
+  if (!d) return '';
+  const parts = formatPhone(d).split('-');
+  return `${parts[0]}-****-${parts[2]}`;
+}
+
+export function maskReceipt(v) {
+  const d = normalizePhone(v);
+  if (!d) return '';
+  return d.length <= 4 ? '****' : `${'*'.repeat(d.length - 4)}${d.slice(-4)}`;
+}
+
+const STUDENT_LIMITS = { name: 30, school: 40, grade: 20, memo: 500 };
+export function validateStudent(input) {
+  const s = k => String(input[k] ?? '').trim();
+  const feeStr = s('fee_override');
+  const value = {
+    name: s('name'), school: s('school'), grade: s('grade'),
+    mother_phone: normalizePhone(input.mother_phone), cash_receipt_no: normalizePhone(input.cash_receipt_no),
+    class_id: /^\d+$/.test(s('class_id')) ? Number(s('class_id')) : null,
+    fee_override: feeStr === '' ? null : Number(feeStr),
+    joined_on: s('joined_on') || null, memo: s('memo')
+  };
+  const errors = {};
+  if (!value.name) errors.name = '학생 이름을 입력해 주세요.';
+  for (const k of Object.keys(STUDENT_LIMITS)) {
+    if (value[k].length > STUDENT_LIMITS[k]) errors[k] = `${STUDENT_LIMITS[k]}자 이내로 입력해 주세요.`;
+  }
+  if (value.mother_phone && !/^01\d{8,9}$/.test(value.mother_phone)) errors.mother_phone = '휴대폰 번호를 정확히 입력해 주세요.';
+  if (value.cash_receipt_no && !/^\d{8,20}$/.test(value.cash_receipt_no)) errors.cash_receipt_no = '숫자 8~20자리로 입력해 주세요.';
+  if (feeStr !== '' && (!/^\d+$/.test(feeStr) || value.fee_override > 10000000)) errors.fee_override = '0 이상의 숫자로 쓰거나 비워 주세요.';
+  if (value.joined_on && !/^\d{4}-\d{2}-\d{2}$/.test(value.joined_on)) errors.joined_on = '날짜를 골라 주세요.';
+  return { value, errors };
+}
+
+// ---------- 2단계: 날짜 ----------
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+export function todayKST(now = new Date()) {
+  return new Date(now.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+}
+export function addDays(iso, n) {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+export function weekdayKo(iso) {
+  return WEEKDAYS[new Date(`${iso}T12:00:00Z`).getUTCDay()];
+}
+export function mdKo(iso) {
+  return `${Number(iso.slice(5, 7))}월 ${Number(iso.slice(8, 10))}일`;
+}
+
+// 시작일부터 7일씩: 휴강일·공휴일(수업함으로 바꾼 날 제외)은 쉬는 주, 보강일은 날짜순으로 끼워 차시를 쓴다
+export function lessonSchedule({ startDate, totalSteps, holidays = {}, offs = [], extras = [], ons = [] }) {
+  const lessons = [];
+  const breaks = [];
+  if (!startDate || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) return { lessons, breaks };
+  const off = new Set(offs);
+  const on = new Set(ons);
+  const extra = [...new Set(extras)].filter(d => d >= startDate).sort();
+  let cand = startDate;
+  let ei = 0;
+  for (let week = 0; week < 200 && lessons.length < totalSteps; week++) {
+    while (ei < extra.length && extra[ei] < cand && lessons.length < totalSteps) {
+      lessons.push({ step: lessons.length + 1, date: extra[ei++], extra: true });
+    }
+    if (lessons.length >= totalSteps) break;
+    if (extra[ei] === cand) ei++; // 정규 수업일과 같은 날의 보강은 따로 세지 않는다
+    const hol = holidays[cand];
+    if (off.has(cand)) breaks.push({ date: cand, reason: '휴강' });
+    else if (hol && !on.has(cand)) breaks.push({ date: cand, reason: `${hol} 휴강` });
+    else lessons.push({ step: lessons.length + 1, date: cand });
+    cand = addDays(cand, 7);
+  }
+  return { lessons, breaks };
+}
+
+// 날짜가 오늘 이하인데 진도가 아직 닿지 않은 가장 이른 차시
+export function dueLesson(lessons, currentStep, today) {
+  return lessons.find(l => l.step > currentStep && l.date <= today) || null;
+}
+
+// 수업이 있는 달 중 원장이 정한 휴강이 없고 [휴강 없음]도 누르지 않은 달 (이번 달부터 ahead 달 뒤까지)
+export function monthsNeedingBreak({ lessonDates, offDates, checked, today, ahead = 3 }) {
+  const first = today.slice(0, 7);
+  const [y, m] = first.split('-').map(Number);
+  const lastD = new Date(Date.UTC(y, m - 1 + ahead, 1));
+  const last = lastD.toISOString().slice(0, 7);
+  const offMonths = new Set(offDates.map(d => d.slice(0, 7)));
+  const months = new Set(lessonDates.map(d => d.slice(0, 7)).filter(mo => mo >= first && mo <= last));
+  return [...months].filter(mo => !offMonths.has(mo) && !checked.has(mo)).sort();
+}
+
 export function koreanDate(d) {
   return `${d.getMonth() + 1}월 ${d.getDate()}일`;
 }
