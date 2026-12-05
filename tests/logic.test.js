@@ -142,6 +142,16 @@ test('firstCharge: 남은 횟수만큼, #4 뒤 회차가 있으면 그 회차에
   assert.deepEqual(firstCharge({ noticeNo: 2, fee: null, roundReady: false }), { lessons: 2, amount: null, joinRound: false });
 });
 
+test('chargeSeq: #1~#3이면 지금 회차, #4나 공지 없음이면 다음 회차', async () => {
+  const { chargeSeq } = await import('../js/logic.js');
+  assert.equal(chargeSeq({ noticeNo: 1, cycleNo: 1 }), 1);
+  assert.equal(chargeSeq({ noticeNo: 2, cycleNo: 3 }), 3);
+  assert.equal(chargeSeq({ noticeNo: 3, cycleNo: 3 }), 3);
+  assert.equal(chargeSeq({ noticeNo: 4, cycleNo: 3 }), 4);
+  assert.equal(chargeSeq({ noticeNo: 0, cycleNo: 0 }), 1);
+  assert.equal(chargeSeq({ noticeNo: null, cycleNo: undefined }), 1);
+});
+
 test('maskPhone·maskReceipt: 가운데·앞자리를 가린다', async () => {
   const { maskPhone, maskReceipt } = await import('../js/logic.js');
   assert.equal(maskPhone('01012345678'), '010-****-5678');

@@ -74,7 +74,7 @@
 - `unique (class_id, seq)` → 같은 회차 수업료 공지를 여러 번 보내도 회차는 하나.
 
 ### 4.5 `fee_charges` (새 표) — 학생별 수업료 칸
-- id, student_id(학생을 완전히 삭제하면 함께 지움), class_id(기록 당시 반), round_id(첫 수업료는 null), lessons(1~4), amount(빈칸 가능 = "금액 미정"), paid_on(빈칸 = 미납), created_at
+- id, student_id(학생을 완전히 삭제하면 함께 지움), class_id(기록 당시 반), round_id(첫 수업료는 null), lessons(1~4), amount(빈칸 가능 = "금액 미정"), paid_on(빈칸 = 미납), seq(이 칸이 맡는 수업료 회차; 첫 수업료·기록 추가는 다음 4번 회차를 이미 냈으면 그 회차, 반의 마지막 공지가 #1~#3이면 `cycle_no`, #4나 공지 없음이면 `cycle_no + 1` — `js/logic.js`의 `chargeSeq`), created_at
 - `unique (student_id, round_id)` → 한 학생에게 같은 회차 칸이 두 번 생기지 않는다.
 
 ### 4.6 권한
@@ -86,6 +86,7 @@
   1. `sent_notices`에 남긴다(홈페이지에는 저장하지 않는다. 과정 안내가 아직 없으면 "이번 시간" 글을 과정 안내로 저장 — 0007과 같음).
   2. `p_resend`가 아니면 반의 `notice_no`를 `p_notice_no`로 바꾸고, `p_notice_no = 1`이면 `cycle_no`를 1 올린다.
   3. `p_with_fee`면 `fee_rounds (class_id, seq)`를(seq는 공지 번호가 #4이면 `cycle_no + 1` = 다음 4번 선불, #1~#3이면 `cycle_no` = 이번 회차 독촉) 만들거나 이미 있는 것을 쓰고, 그 반 재원생마다 `fee_charges`(lessons 4, amount = `fee_override` 또는 반 `fee_amount`)를 없을 때만 만든다.
+  - 첫 수업료와 독촉: 학생에게 같은 반·같은 회차(seq) 수업료 칸이 이미 있으면 새로 만들지 않는다.
   4. 만든 칸 수를 돌려준다(화면에 "수업료 칸 N개를 만들었어요").
 - **`cancel_fee_round(p_round_id)`** — 그 회차에 입금 처리된 칸이 하나도 없을 때만 회차와 칸을 지운다. 있으면 거절.
 - **인원 자동 계산** — `students`가 바뀔 때(넣기·반 옮기기·퇴원·재원·삭제) 트리거가 `count_from_roster`인 반의 `enrolled`를 재원생 수로 맞춘다. 스위치를 켤 때도 한 번 맞춘다.
@@ -139,6 +140,7 @@
 - 반 금액이 비어 있으면 칸은 만들되 "금액 미정"으로 두고 반 관리로 안내한다.
 - 반을 옮기면 지난 칸(미납 포함)은 원래 반 기록으로 남고, 다음 회차부터 새 반 기준.
 - 퇴원생에게는 새 칸이 생기지 않는다. 남은 미납 칸은 그대로 보인다.
+- 첫 수업료와 독촉: 학생에게 같은 반·같은 회차(seq) 수업료 칸이 이미 있으면 새로 만들지 않는다.
 
 ## 8. 시험
 - `js/logic.js`의 순수 함수에 대해 `node --test tests/logic.test.js`로 시험한다.

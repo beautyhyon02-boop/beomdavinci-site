@@ -105,6 +105,28 @@ check('0008: 수업료 회차가 있는 반은 지울 수 없음, 없는 반은 
   assert.equal((await q(`select count(*)::int n from public.classes where id = $1`, [c2]))[0].n, 0);
 });
 
+check('0008: 중간에 들어온 학생 — 첫 수업료가 있는 회차(seq)에는 독촉 칸을 또 만들지 않음', async () => {
+  const [{ id: cls }] = await q(`insert into public.classes (day, title, parent_code, fee_amount) values ('금','중간반','0006',10000) returning id`);
+  await q(`insert into public.students (name, class_id) values ('학생F', $1), ('학생G', $1)`, [cls]);
+  const rec = async (no, fee) => (await q(`select public.record_notice($1, 1, $2, '본문', $3, false) r`, [cls, no, fee]))[0].r;
+  let r = await rec(1, false);
+  assert.equal(r.cycle_no, 1);
+  const [{ id: j }] = await q(`insert into public.students (name, class_id) values ('학생H', $1) returning id`, [cls]);
+  await q(`insert into public.fee_charges (student_id, class_id, round_id, lessons, amount, seq) values ($1, $2, null, 3, 7500, 1)`, [j, cls]);
+  r = await rec(2, true); // 지금 회차(1) 독촉 → 학생H는 이미 첫 수업료가 있음
+  assert.equal(r.charges, 2);
+  const mine = async () => (await q(`select seq from public.fee_charges where student_id = $1 order by seq`, [j])).map(x => x.seq);
+  assert.deepEqual(await mine(), [1]);
+  r = await rec(3, true);
+  assert.equal(r.charges, 0);
+  assert.deepEqual(await mine(), [1]);
+  r = await rec(4, true); // 다음 회차(2)
+  assert.equal(r.charges, 3);
+  assert.deepEqual(await mine(), [1, 2]);
+  const seqs = await q(`select fr.seq, c.seq cseq from public.fee_charges c join public.fee_rounds fr on fr.id = c.round_id where c.class_id = $1`, [cls]);
+  assert.ok(seqs.every(x => x.seq === x.cseq)); // 공지로 만든 칸에도 회차가 적힘
+});
+
 check('0009: 표·권한·공개 함수', async () => {
   const [{ id: cls }] = await q(`insert into public.classes (day, title, parent_code, start_date) values ('토','날짜반','0004','2026-12-05') returning id`);
   await q(`insert into public.classes (day, title, parent_code, start_date, is_visible) values ('일','숨긴반','0005','2026-12-06', false)`);

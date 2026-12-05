@@ -104,6 +104,13 @@ export function firstCharge({ noticeNo, fee, roundReady }) {
   return { lessons, amount, joinRound: no === 4 && !!roundReady };
 }
 
+// 손으로 만드는 수업료 칸(첫 수업료·기록 추가)의 회차: #1~#3이면 지금 회차, #4나 공지 없음이면 다음 회차
+export function chargeSeq({ noticeNo, cycleNo }) {
+  const no = Number(noticeNo) || 0;
+  const cycle = Number(cycleNo) || 0;
+  return no >= 1 && no <= 3 ? cycle : cycle + 1;
+}
+
 export function maskPhone(p) {
   const d = normalizePhone(p);
   if (!d) return '';

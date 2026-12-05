@@ -46,6 +46,7 @@ create table public.fee_charges (
   lessons int not null default 4 check (lessons between 1 and 4),
   amount int check (amount is null or amount between 0 and 10000000),
   paid_on date,
+  seq int check (seq is null or seq >= 0), -- 이 칸이 맡는 수업료 회차 (같은 반·같은 회차 칸은 하나만)
   created_at timestamptz not null default now(),
   unique (student_id, round_id)
 );
@@ -138,10 +139,13 @@ begin
     insert into public.fee_rounds (class_id, seq, sent_notice_id) values (p_class_id, v_seq, v_sent)
       on conflict (class_id, seq) do nothing;
     select id into v_round from public.fee_rounds where class_id = p_class_id and seq = v_seq;
-    insert into public.fee_charges (student_id, class_id, round_id, lessons, amount)
-      select s.id, p_class_id, v_round, 4, coalesce(s.fee_override, c.fee_amount)
+    -- 같은 반·같은 회차 칸이 이미 있는 학생(중간에 들어와 첫 수업료를 낸 학생 등)은 건너뛴다
+    insert into public.fee_charges (student_id, class_id, round_id, lessons, amount, seq)
+      select s.id, p_class_id, v_round, 4, coalesce(s.fee_override, c.fee_amount), v_seq
         from public.students s
        where s.class_id = p_class_id and s.status = 'active'
+         and not exists (select 1 from public.fee_charges f
+                          where f.student_id = s.id and f.class_id = p_class_id and f.seq = v_seq)
       on conflict (student_id, round_id) do nothing;
     get diagnostics v_made = row_count;
   end if;
