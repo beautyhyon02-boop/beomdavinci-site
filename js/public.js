@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
-import { escapeHtml, seatsBadge, stepStateText, validateConsult } from './logic.js';
+import { escapeHtml, seatsBadge, stepStateText, validateConsult, lessonSchedule, todayKST, addDays, weekdayKo, mdKo } from './logic.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: false } });
 const ACCESS_KEY = 'beomeo_davinci_parent_access';
@@ -15,6 +15,32 @@ const PREVIEW = new URLSearchParams(location.search).has('preview') && window.pa
 let classes = [];
 let lastFocus = null;
 let pending = null;
+let schedule = null;
+
+async function loadSchedule() {
+  const { data, error } = await sb.rpc('list_public_schedule');
+  if (error) { console.error(error); return; } // 날짜 없이도 홈페이지는 그대로 보인다
+  schedule = data;
+  if (classes.length) renderCourses();
+}
+
+function lessonsOf(item) {
+  const s = schedule?.classes?.find(x => x.id === item.id);
+  if (!s) return null;
+  return lessonSchedule({
+    startDate: s.start_date, totalSteps: item.total_steps, holidays: schedule.holidays || {},
+    offs: (s.days || []).filter(d => d.kind === 'off').map(d => d.date),
+    extras: (s.days || []).filter(d => d.kind === 'extra').map(d => d.date),
+    ons: (s.days || []).filter(d => d.kind === 'on').map(d => d.date)
+  });
+}
+
+function scheduleNoteHtml(item, sched) {
+  const today = todayKST();
+  const next = sched.lessons.find(l => l.date >= today);
+  const offs = sched.breaks.filter(b => b.date >= today && b.date <= addDays(today, 28));
+  return `<p class="sched-note">${next ? `다음 수업 <strong>${mdKo(next.date)}(${weekdayKo(next.date)}) ${next.step}차시</strong>` : '모든 차시가 끝났습니다.'}${offs.map(b => `<br>${mdKo(b.date)}(${weekdayKo(b.date)}) ${escapeHtml(b.reason)}`).join('')}</p>`;
+}
 
 // 저장 꼴: { [classId]: { code, name, version } } — 옛 꼴(문자열)이나 버전이 다르면 없는 것으로 본다
 function readAccess() {
@@ -28,13 +54,16 @@ function writeAccess(map) {
   try { localStorage.setItem(ACCESS_KEY, JSON.stringify(map)); } catch { /* 저장이 막힌 브라우저 */ }
 }
 
-function renderDots(item) {
+function renderDots(item, sched) {
   let html = '';
   for (let i = 1; i <= item.total_steps; i++) {
     let cls = 'wait';
     if (i < item.current_step) cls = 'done';
     else if (i === item.current_step) cls = 'current';
-    html += `<button class="dot ${cls}" type="button" aria-label="${i}차시 안내" data-class="${item.id}" data-step="${i}">${i}</button>`;
+    const l = sched?.lessons.find(x => x.step === i);
+    const when = l ? `${Number(l.date.slice(5, 7))}/${Number(l.date.slice(8))}` : '';
+    const label = `${i}차시${l ? ` ${mdKo(l.date)}${i > item.current_step ? ' 예정' : ''}` : ''} 안내`;
+    html += `<button class="dot ${cls}" type="button" aria-label="${label}" data-class="${item.id}" data-step="${i}"><b>${i}</b>${when ? `<small>${when}</small>` : ''}</button>`;
   }
   return html;
 }
@@ -47,6 +76,7 @@ function renderCourses() {
   }
   list.innerHTML = classes.map(item => {
     const seat = seatsBadge(item.capacity, item.enrolled);
+    const sched = lessonsOf(item);
     const seatHtml = seat ? `<span class="badge ${seat.full ? 'b-full' : 'b-seat'}">${escapeHtml(seat.text)}</span>` : '';
     return `
       <article class="course-card">
@@ -61,8 +91,9 @@ function renderCourses() {
           <span class="dots-title">차시별 안내</span>
           <span class="dots-state">${escapeHtml(stepStateText(item.current_step, item.total_steps))}</span>
         </div>
-        <div class="dots-grid" role="group" aria-label="${escapeHtml(item.title)} 차시별 안내 버튼">${renderDots(item)}</div>
+        <div class="dots-grid" role="group" aria-label="${escapeHtml(item.title)} 차시별 안내 버튼">${renderDots(item, sched)}</div>
         <div class="step-chip">현재 진행: ${item.current_step > 0 ? `${item.current_step}차시` : '개강 전'}</div>
+        ${sched ? scheduleNoteHtml(item, sched) : ''}
         <p class="guide-note">현재 진행 차시는 누구나 볼 수 있고, 차시별 안내와 수업 사진은 해당 반 학부모만 4자리 코드를 입력한 뒤 볼 수 있습니다.</p>
       </article>`;
   }).join('');
@@ -182,6 +213,7 @@ function openDotInfo(classId, step, guide) {
     : cur === step ? '현재 이 차시를 진행 중입니다.'
     : cur > step ? '이미 진행을 마친 차시입니다.'
     : '아직 진행 전 차시입니다.';
+  const l = lessonsOf(item)?.lessons.find(x => x.step === step);
   const note = String(guide.notes?.[String(step)] ?? '').trim();
   const lessonText = note
     || (cur >= step && cur > 0 ? '아직 이 차시 수업 안내가 등록되지 않았습니다.' : '아직 진행 전 차시라 수업 안내가 등록되지 않았습니다.');
@@ -193,7 +225,7 @@ function openDotInfo(classId, step, guide) {
     </div>` : '';
   openModal(`
     <h2 id="modalTitle" class="modal-title">${escapeHtml(item.title)}</h2>
-    <p id="modalSub" class="modal-sub">${step}차시 안내</p>
+    <p id="modalSub" class="modal-sub">${step}차시 안내${l ? ` · ${mdKo(l.date)}(${weekdayKo(l.date)})${step > cur ? ' 예정' : ''}` : ''}</p>
     <div class="modal-box"><h3>${step}차시 진행 상태</h3><p>${stateText}</p></div>
     <div class="modal-box"><h3>수업 안내</h3><p>${escapeHtml(lessonText)}</p></div>
     ${photoHtml}
@@ -305,6 +337,7 @@ function showAdminLink() {
 }
 
 if (PREVIEW) {
+  loadSchedule();
   const fallback = setTimeout(loadClasses, 3000);
   window.addEventListener('message', e => {
     if (e.origin !== location.origin || e.source !== window.parent || e.data?.type !== 'preview-classes') return;
@@ -314,5 +347,6 @@ if (PREVIEW) {
   window.parent.postMessage('preview-ready', location.origin);
 } else {
   loadClasses();
+  loadSchedule();
   showAdminLink();
 }
