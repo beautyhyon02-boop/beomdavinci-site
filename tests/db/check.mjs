@@ -21,6 +21,11 @@ create table storage.buckets (id text primary key, name text, public boolean, fi
 create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text);
 alter table storage.objects enable row level security;
 `);
+await db.exec(`
+alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
+alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+`);
 const migDir = join(here, '..', '..', 'supabase', 'migrations');
 for (const f of readdirSync(migDir).filter(f => f.endsWith('.sql')).sort()) {
   await db.exec(readFileSync(join(migDir, f), 'utf8'));
@@ -57,7 +62,7 @@ check('0008: record_notice — 번호·회차·수업료 칸, 다시 보내기, 
 check('0008: cancel_fee_round — 입금 있으면 거절, 없으면 칸까지 지움', async () => {
   const [{ id: round }] = await q(`select id from public.fee_rounds order by id limit 1`);
   await assert.rejects(q(`select public.cancel_fee_round($1)`, [round]), /paid/);
-  await q(`update public.fee_charges set paid_on = null`);
+  await q(`update public.fee_charges set paid_on = null where round_id = $1`, [round]);
   await q(`select public.cancel_fee_round($1)`, [round]);
   assert.equal((await q(`select count(*)::int n from public.fee_charges where round_id = $1`, [round]))[0].n, 0);
 });
@@ -83,6 +88,21 @@ check('0008: 관리자가 아니면 함수 거절, anon 권한 없음', async ()
   await db.exec(`set test.uid = '${ADMIN}'`);
   const grants = await q(`select table_name from information_schema.role_table_grants where grantee = 'anon' and table_name in ('students','fee_rounds','fee_charges')`);
   assert.deepEqual(grants, []);
+  await db.exec(`set role anon`);
+  try {
+    await assert.rejects(q(`select * from public.students`), /permission denied/);
+    await assert.rejects(q(`select public.record_notice(1, 1, 1, 'x', false, false)`), /permission denied/);
+  } finally { await db.exec(`reset role`); }
+});
+
+check('0008: 수업료 회차가 있는 반은 지울 수 없음, 없는 반은 지워짐', async () => {
+  const [{ id: c1 }] = await q(`insert into public.classes (day, title, parent_code, fee_amount) values ('수','회차반','0004',10000) returning id`);
+  await q(`insert into public.students (name, class_id) values ('학생E', $1)`, [c1]);
+  await q(`select public.record_notice($1, 1, 4, '본문', true, false)`, [c1]);
+  await assert.rejects(q(`delete from public.classes where id = $1`, [c1]), /foreign key|violates/);
+  const [{ id: c2 }] = await q(`insert into public.classes (day, title, parent_code) values ('목','빈반','0005') returning id`);
+  await q(`delete from public.classes where id = $1`, [c2]);
+  assert.equal((await q(`select count(*)::int n from public.classes where id = $1`, [c2]))[0].n, 0);
 });
 
 let failed = 0;

@@ -31,7 +31,7 @@ create index students_class on public.students (class_id);
 
 create table public.fee_rounds (
   id bigint generated always as identity primary key,
-  class_id bigint not null references public.classes(id) on delete cascade,
+  class_id bigint not null references public.classes(id) on delete restrict,
   seq int not null check (seq >= 0),
   sent_notice_id bigint references public.sent_notices(id) on delete set null,
   created_at timestamptz not null default now(),
@@ -58,6 +58,7 @@ create policy students_admin_all on public.students for all to authenticated usi
 create policy rounds_admin_all on public.fee_rounds for all to authenticated using (public.is_admin()) with check (public.is_admin());
 create policy charges_admin_all on public.fee_charges for all to authenticated using (public.is_admin()) with check (public.is_admin());
 revoke all on public.students, public.fee_rounds, public.fee_charges from anon;
+revoke all on sequence public.students_id_seq, public.fee_rounds_id_seq, public.fee_charges_id_seq from anon;
 grant select, insert, update, delete on public.students, public.fee_rounds, public.fee_charges to authenticated;
 grant all on public.students, public.fee_rounds, public.fee_charges to service_role;
 
@@ -156,6 +157,8 @@ create or replace function public.cancel_fee_round(p_round_id bigint)
 returns void language plpgsql security definer set search_path = public as $$
 begin
   if not public.is_admin() then raise exception 'not admin'; end if;
+  perform 1 from public.fee_rounds where id = p_round_id for update;
+  perform 1 from public.fee_charges where round_id = p_round_id for update;
   if exists (select 1 from public.fee_charges where round_id = p_round_id and paid_on is not null) then
     raise exception 'paid';
   end if;
