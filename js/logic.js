@@ -1,6 +1,17 @@
 export const MAX_STEPS = 60;
 export const MAX_PHOTOS_PER_UPLOAD = 10;
 
+// 내용 없는 안내: 빈칸이거나 "12월 5일 #3차시" 한 줄뿐 (데이터베이스 is_blank_note 와 같은 규칙)
+export function isBlankNote(text) {
+  const t = String(text ?? '').trim();
+  return t === '' || /^\d{1,2}월\s*\d{1,2}일\s*#\d{1,2}차시$/.test(t);
+}
+
+// 학부모에게 보이는 안내: 반만의 안내가 있으면 그것, 없으면 과정 안내
+export function effectiveNote(classNote, courseGuide) {
+  return isBlankNote(classNote) ? String(courseGuide ?? '') : String(classNote);
+}
+
 export function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')

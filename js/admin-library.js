@@ -1,4 +1,4 @@
-import { sb, toast, fail } from './admin-common.js';
+import { sb, toast, fail, state, saveCourseGuide } from './admin-common.js';
 import { escapeHtml } from './logic.js';
 
 const KINDS = [['now', '이번 시간 멘트'], ['next', '다음 시간 예고'], ['prep', '준비물']];
@@ -17,13 +17,19 @@ export async function renderLibraryTab(panel) {
   const courses = crs.data;
   if (!courses.some(c => c.id === lib.courseId)) lib.courseId = courses[0]?.id ?? null;
   let snippets = [];
+  let guides = [];
   if (lib.courseId) {
-    const sn = await sb.from('course_snippets').select('*').eq('course_id', lib.courseId).order('step').order('created_at');
-    if (sn.error) { fail(sn.error, '멘트를 불러오지 못했어요.'); panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; return; }
+    const [sn, gd] = await Promise.all([
+      sb.from('course_snippets').select('*').eq('course_id', lib.courseId).order('step').order('created_at'),
+      sb.from('course_guides').select('*')
+    ]);
+    if (sn.error || gd.error) { fail(sn.error || gd.error, '멘트를 불러오지 못했어요.'); panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; return; }
     snippets = sn.data;
+    state.guides = gd.data;
+    guides = gd.data.filter(g => g.course_id === lib.courseId);
   }
   const linked = cls.data.filter(c => c.course_id === lib.courseId).map(c => c.total_steps);
-  const maxStep = Math.max(9, ...linked, ...snippets.map(s => s.step));
+  const maxStep = Math.max(9, ...linked, ...snippets.map(s => s.step), ...guides.map(g => g.step));
   const current = courses.find(c => c.id === lib.courseId);
 
   panel.innerHTML = `
@@ -44,8 +50,9 @@ export async function renderLibraryTab(panel) {
       </div>` : ''}
     </div>
 
-    ${current ? `<div class="toolbar"><h2>${escapeHtml(current.name)} · 차시별 멘트</h2></div>
-    ${Array.from({ length: maxStep }, (_, i) => stepBoxHtml(i + 1, snippets.filter(s => s.step === i + 1))).join('')}` : ''}
+    ${current ? `<div class="toolbar"><h2>${escapeHtml(current.name)} · 차시별 안내와 멘트</h2></div>
+    <p class="hint">"홈페이지 차시 안내"는 이 과정을 쓰는 반 모두의 학부모님께 보여요. 미리 다 써 두어도 반 진도가 그 차시에 닿아야 보여요.</p>
+    ${Array.from({ length: maxStep }, (_, i) => stepBoxHtml(i + 1, snippets.filter(s => s.step === i + 1), guides.find(g => g.step === i + 1))).join('')}` : ''}
 
     <div class="toolbar"><h2>수강 안내문</h2></div>
     <p class="hint">공지 끝에 넣거나 뺄 문구예요. "수업료 안내"에 체크된 문구는 반의 수업료 주기에 맞는 차시에 자동으로 체크돼요.</p>
@@ -73,10 +80,15 @@ export async function renderLibraryTab(panel) {
   }
 }
 
-function stepBoxHtml(step, items) {
+function stepBoxHtml(step, items, guide) {
   return `
   <details class="step-box" data-step="${step}" ${lib.open.has(step) ? 'open' : ''}>
-    <summary>${step}차시 <span class="meta">· 저장된 멘트 ${items.length}개</span></summary>
+    <summary>${step}차시 <span class="meta">· 홈페이지 안내 ${guide ? '있음' : '없음'} · 멘트 ${items.length}개</span></summary>
+    <div class="kind-title">홈페이지 차시 안내</div>
+    <div class="snip">
+      <div class="field" style="margin-top:0"><textarea id="guide-${step}" aria-label="${step}차시 홈페이지 안내" placeholder="이번 차시에 배운 내용을 학부모님께 알리는 글">${escapeHtml(guide?.body ?? '')}</textarea></div>
+      <div class="actions" style="margin-top:8px"><button class="btn" type="button" data-lib="guide-save" data-step="${step}">안내 저장</button></div>
+    </div>
     ${KINDS.map(([kind, label]) => `
       <div class="kind-title">${label}</div>
       ${items.filter(s => s.kind === kind).map(s => `
@@ -144,6 +156,13 @@ async function runLibAction(btn, panel) {
     const { error } = await sb.from('courses').delete().eq('id', lib.courseId);
     if (error) { fail(error, '삭제하지 못했어요.'); return; }
     lib.courseId = null; toast('삭제했어요'); rerender();
+  } else if (act === 'guide-save') {
+    const step = Number(btn.dataset.step);
+    const text = document.getElementById(`guide-${step}`).value;
+    if (!(await saveCourseGuide(lib.courseId, step, text))) return;
+    lib.open.add(step);
+    toast(text.trim() ? `${step}차시 안내를 저장했어요` : `${step}차시 안내를 지웠어요`);
+    rerender();
   } else if (act === 'snip-add') {
     const { step, kind } = btn.dataset;
     const body = document.getElementById(`new-${step}-${kind}`).value.trim();

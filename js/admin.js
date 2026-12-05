@@ -1,5 +1,5 @@
-import { sb, state, toast, fail } from './admin-common.js';
-import { escapeHtml, resizeTotal, randomParentCode, MAX_STEPS, formatPhone } from './logic.js';
+import { sb, state, toast, fail, saveCourseGuide } from './admin-common.js';
+import { escapeHtml, resizeTotal, randomParentCode, MAX_STEPS, formatPhone, isBlankNote } from './logic.js';
 import { renderLibraryTab } from './admin-library.js';
 import { openPreview } from './admin-preview.js';
 import { renderComposeTab } from './admin-compose.js';
@@ -88,19 +88,21 @@ export function renderShell() {
 // ---------- 반 관리 ----------
 async function renderClassesTab(panel) {
   panel.innerHTML = '<p class="empty">불러오는 중…</p>';
-  const [cls, crs, con] = await Promise.all([
+  const [cls, crs, con, gd] = await Promise.all([
     sb.from('classes').select('*').order('sort_order').order('id'),
     sb.from('courses').select('*').order('name'),
-    sb.from('photo_consents').select('*').order('created_at')
+    sb.from('photo_consents').select('*').order('created_at'),
+    sb.from('course_guides').select('*')
   ]);
-  if (cls.error || crs.error || con.error) {
-    fail(cls.error || crs.error || con.error, '반 목록을 불러오지 못했어요.');
+  if (cls.error || crs.error || con.error || gd.error) {
+    fail(cls.error || crs.error || con.error || gd.error, '반 목록을 불러오지 못했어요.');
     panel.innerHTML = '<p class="empty">반 목록을 불러오지 못했어요. 새로고침해 주세요.</p>';
     return;
   }
   state.classes = cls.data;
   state.courses = crs.data;
   state.consents = con.data;
+  state.guides = gd.data;
   panel.innerHTML = `
     <div class="toolbar"><h2>반 ${state.classes.length}개</h2><button class="btn" type="button" data-act="add">새 반 추가</button></div>
     <div class="list">${state.classes.map(classCardHtml).join('') || '<p class="empty">아직 반이 없어요. 새 반을 추가해 주세요.</p>'}</div>`;
@@ -122,7 +124,6 @@ function field(id, key, label, value, attrs = '') {
 }
 
 function classCardHtml(c) {
-  const note = c.current_step > 0 ? (c.lesson_notes?.[String(c.current_step)] ?? '') : '';
   let steps = `<button class="step-btn ${c.current_step === 0 ? 'active' : ''}" type="button" data-act="step" data-step="0">개강 전</button>`;
   for (let i = 1; i <= c.total_steps; i++) {
     steps += `<button class="step-btn ${c.current_step === i ? 'active' : ''}" type="button" data-act="step" data-step="${i}">${i}</button>`;
@@ -187,19 +188,52 @@ function classCardHtml(c) {
         <strong>전체 ${c.total_steps}차시</strong>
         <button class="round" type="button" data-act="total" data-delta="1" aria-label="전체 차시 하나 늘리기">+</button>
       </div>
-      <div class="field">
-        <label for="note-${c.id}">${c.current_step > 0 ? `${c.current_step}차시 안내 직접 고치기 (보통은 [공지 만들기]에서 자동 저장)` : '개강 전에는 차시 안내가 없어요'}</label>
-        <textarea id="note-${c.id}" ${c.current_step > 0 ? '' : 'disabled'}>${escapeHtml(note)}</textarea>
-      </div>
-      <div class="actions">
-        <button class="btn" type="button" data-act="note" ${c.current_step > 0 ? '' : 'disabled'}>안내 저장</button>
-        <button class="btn-ghost" type="button" data-act="unlock">코드 잠금 풀기</button>
-      </div>
+      ${noteBoxHtml(c)}
     </div>
 
     ${consentBoxHtml(c)}
 
   </article>`;
+}
+
+// 지금 진도 차시의 안내: 과정 안내(같은 과정 반 모두) 또는 이 반만의 안내
+function noteBoxHtml(c) {
+  const cur = c.current_step;
+  const unlock = '<button class="btn-ghost" type="button" data-act="unlock">코드 잠금 풀기</button>';
+  if (cur === 0) {
+    return `<p class="hint">개강 전이라 학부모님께 보이는 안내가 없어요. 진도 숫자를 누르면 그 차시까지의 안내가 보여요.</p>
+      <div class="field" hidden><textarea id="note-${c.id}" disabled></textarea></div>
+      <div class="actions">${unlock}</div>`;
+  }
+  const own = c.lesson_notes?.[String(cur)] ?? '';
+  const hasOwn = !isBlankNote(own);
+  const course = state.courses.find(co => co.id === c.course_id);
+  const guide = course ? (state.guides.find(g => g.course_id === course.id && g.step === cur)?.body ?? '') : '';
+  const seen = `<p class="hint">학부모님께는 1~${cur}차시 안내까지만 보여요. 다른 차시 안내는 [공지 저장소]에서 미리 써 둘 수 있어요.</p>`;
+  if (!course || hasOwn) {
+    return `${seen}
+      <div class="field">
+        <label for="note-${c.id}">${course ? `이 반만의 ${cur}차시 안내 (이 반에서는 과정 안내 대신 이 글이 보여요)` : `${cur}차시 안내 (과정을 고르면 같은 과정 반끼리 안내를 함께 쓸 수 있어요)`}</label>
+        <textarea id="note-${c.id}">${escapeHtml(hasOwn ? own : '')}</textarea>
+      </div>
+      <div class="actions">
+        <button class="btn" type="button" data-act="note-class">안내 저장</button>
+        ${course ? `<button class="btn-ghost" type="button" data-act="note-revert">과정 안내로 되돌리기</button>` : ''}
+        ${unlock}
+      </div>`;
+  }
+  const sharing = state.classes.filter(x => x.course_id === course.id).map(x => `${x.day} ${x.time}`.trim());
+  return `${seen}
+    <div class="field">
+      <label for="note-${c.id}">「${escapeHtml(course.name)}」 ${cur}차시 안내 · 같은 과정 반 모두에 보여요 (${escapeHtml(sharing.join(', '))})</label>
+      <textarea id="note-${c.id}">${escapeHtml(guide)}</textarea>
+    </div>
+    ${guide ? '' : '<p class="hint">아직 이 차시 과정 안내가 없어요. 써서 저장하면 같은 과정 반 모두에 보여요.</p>'}
+    <div class="actions">
+      <button class="btn" type="button" data-act="note-course">과정 안내 저장</button>
+      <button class="btn-ghost" type="button" data-act="note-class">이 반에만 저장</button>
+      ${unlock}
+    </div>`;
 }
 
 function consentBoxHtml(c) {
@@ -399,12 +433,25 @@ async function onClassClick(e) {
     const next = resizeTotal(c.current_step, c.total_steps, Number(btn.dataset.delta));
     if (next.total === c.total_steps) { toast(`전체 차시는 1~${MAX_STEPS} 사이예요`); return; }
     await updateClass(c.id, { total_steps: next.total, current_step: next.current }, `전체 ${next.total}차시로 바꿨어요`);
-  } else if (act === 'note') {
+  } else if (act === 'note-course') {
     const text = document.getElementById(`note-${c.id}`).value;
-    const { data, error } = await sb.rpc('set_lesson_note', { p_class_id: c.id, p_step: c.current_step, p_text: text });
+    const guideOf = x => state.guides.find(g => g.course_id === x.course_id && g.step === x.current_step)?.body ?? '';
+    // 같은 과정의 다른 반 카드: 저장 전 과정 안내 그대로면 새 안내로 바꾸고, 원장님이 고치던 글만 남긴다
+    const typed = new Map(state.classes.filter(x => x.course_id === c.course_id && x.id !== c.id).map(x => {
+      const el = document.getElementById(`note-${x.id}`);
+      return [x.id, !!el && !el.disabled && el.value !== guideOf(x)];
+    }));
+    if (!(await saveCourseGuide(c.course_id, c.current_step, text))) return;
+    state.classes.filter(x => x.course_id === c.course_id)
+      .forEach(x => replaceCard(x, { keepNote: typed.get(x.id) === true }));
+    toast(text.trim() ? '과정 안내를 저장했어요. 같은 과정 반 모두에 보여요.' : '과정 안내를 지웠어요');
+  } else if (act === 'note-class' || act === 'note-revert') {
+    const text = act === 'note-revert' ? '' : document.getElementById(`note-${c.id}`).value;
+    if (act === 'note-revert' && !confirm('이 반만의 안내를 지우고 과정 안내를 보여 줄까요?')) return;
+    const { data, error } = await sb.rpc('set_lesson_note', { p_class_id: c.id, p_step: c.current_step, p_text: text.trim() });
     if (error) { fail(error); return; }
     replaceCard({ ...c, lesson_notes: data }, { keepNote: false });
-    toast('차시 안내를 저장했어요');
+    toast(act === 'note-revert' ? '과정 안내로 되돌렸어요' : '이 반 안내를 저장했어요');
   } else if (act === 'course-add') {
     btn.disabled = true;
     try { await addCourse(btn.closest('form')); } finally { btn.disabled = false; }

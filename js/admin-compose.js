@@ -1,5 +1,5 @@
-import { sb, toast, fail } from './admin-common.js';
-import { escapeHtml, koreanDate, feeDue, composeNotice, fitSize, MAX_PHOTOS_PER_UPLOAD } from './logic.js';
+import { sb, toast, fail, saveCourseGuide } from './admin-common.js';
+import { escapeHtml, koreanDate, feeDue, composeNotice, fitSize, MAX_PHOTOS_PER_UPLOAD, isBlankNote, effectiveNote } from './logic.js';
 
 const KINDS = [['now', '이번 시간'], ['next', '다음 시간'], ['prep', '준비물']];
 const cmp = { classId: null, step: null, dateText: null, draft: null, ctx: null, uploading: false };
@@ -16,17 +16,23 @@ export async function renderComposeTab(panel) {
   if (cmp.step === null || cmp.step > c.total_steps) cmp.step = Math.max(1, c.current_step || 1);
   if (!cmp.dateText) cmp.dateText = koreanDate(new Date());
 
-  const [sn, blk, sent, ph] = await Promise.all([
+  const [sn, gd, blk, sent, ph] = await Promise.all([
     c.course_id
       ? sb.from('course_snippets').select('*').eq('course_id', c.course_id).eq('step', cmp.step).order('created_at')
+      : Promise.resolve({ data: [], error: null }),
+    c.course_id
+      ? sb.from('course_guides').select('*').eq('course_id', c.course_id).eq('step', cmp.step)
       : Promise.resolve({ data: [], error: null }),
     sb.from('notice_blocks').select('*').order('sort_order').order('id'),
     sb.from('sent_notices').select('*').eq('class_id', c.id).order('created_at', { ascending: false }).limit(20),
     sb.from('lesson_photos').select('*').eq('class_id', c.id).eq('step', cmp.step).order('sort_order').order('id')
   ]);
-  const err = sn.error || blk.error || sent.error || ph.error;
+  const err = sn.error || gd.error || blk.error || sent.error || ph.error;
   if (err) { panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; fail(err, '불러오지 못했어요.'); return; }
   const snippets = sn.data;
+  // 이번 시간 칸 기본값: 저장된 멘트가 없으면 홈페이지 차시 안내(이 반만의 안내 → 과정 안내)
+  const guideText = effectiveNote(c.lesson_notes?.[String(cmp.step)], gd.data[0]?.body);
+  const hasGuide = !!gd.data[0];
   const blocks = blk.data;
   const draft = cmp.draft;
 
@@ -39,13 +45,13 @@ export async function renderComposeTab(panel) {
 
   const kindHtml = (kind, label) => {
     const list = snippets.filter(s => s.kind === kind);
-    const text = draft ? draft[kind] : (list[0]?.body ?? '');
+    const text = draft ? draft[kind] : (list[0]?.body ?? (kind === 'now' ? guideText : ''));
     return `
       <div class="box">
         <h4>${label}</h4>
         ${list.map((s, i) => `
           <label class="opt"><input type="radio" name="pick-${kind}" value="${s.id}" ${!draft && i === 0 ? 'checked' : ''} /><span>${escapeHtml(s.body)}</span></label>`).join('')}
-        ${list.length ? '' : `<p class="hint">${c.course_id ? '이 차시에 저장된 멘트가 없어요. 아래에 쓰고 [새 멘트로 저장]하면 다음부터 골라 쓸 수 있어요.' : '이 반에 과정이 정해지지 않았어요. [반 관리]에서 과정을 골라 주세요.'}</p>`}
+        ${list.length ? '' : `<p class="hint">${!c.course_id ? '이 반에 과정이 정해지지 않았어요. [반 관리]에서 과정을 골라 주세요.' : kind === 'now' && guideText ? '저장된 멘트가 없어 홈페이지 차시 안내를 넣어 두었어요.' : '이 차시에 저장된 멘트가 없어요. 아래에 쓰고 [새 멘트로 저장]하면 다음부터 골라 쓸 수 있어요.'}</p>`}
         <div class="field"><label for="txt-${kind}">${label} (고쳐 쓸 수 있어요)</label><textarea id="txt-${kind}" data-kind="${kind}">${escapeHtml(text)}</textarea></div>
         <div class="actions"><button class="btn-ghost" type="button" data-cmp="save-snippet" data-kind="${kind}" ${c.course_id ? '' : 'disabled'}>새 멘트로 저장</button></div>
       </div>`;
@@ -84,7 +90,7 @@ export async function renderComposeTab(panel) {
       <h4>완성된 공지 미리보기</h4>
       <div class="preview" id="cmp-preview"></div>
       <div class="actions"><button class="btn" type="button" data-cmp="copy">복사하고 기록</button></div>
-      <p class="hint">복사한 뒤 단톡방에 붙여 넣으세요. 같은 글이 홈페이지의 ${cmp.step}차시 안내(학부모 코드로 열람)에도 저장돼요.</p>
+      <p class="hint">복사한 뒤 단톡방에 붙여 넣으세요. ${isBlankNote(c.lesson_notes?.[String(cmp.step)]) ? `홈페이지 ${cmp.step}차시 안내는 [공지 저장소]의 과정 안내가 보여요.${c.course_id && !hasGuide ? ' 아직 과정 안내가 없어서, 기록하면 "이번 시간" 글이 과정 안내로 저장돼요.' : ''}` : `이 반은 홈페이지 ${cmp.step}차시에 이 반만의 안내가 보여요. [반 관리]에서 고칠 수 있어요.`}</p>
     </div>
 
     <div class="toolbar"><h2>이 반이 보낸 공지 (최근 20개)</h2></div>
@@ -176,11 +182,19 @@ async function runComposeAction(btn, panel) {
     const step = cmp.step;
     const text = currentText();
     try { await navigator.clipboard.writeText(text); } catch { window.prompt('아래 공지를 복사해 주세요.', text); }
-    const [r1, r2] = await Promise.all([
-      sb.from('sent_notices').insert({ class_id: c.id, step, body: text }),
-      sb.rpc('set_lesson_note', { p_class_id: c.id, p_step: step, p_text: text })
-    ]);
-    if (r1.error || r2.error) { fail(r1.error || r2.error, '복사는 됐지만 기록하지 못했어요. 다시 눌러 주세요.'); return; }
+    const nowText = readDraft().now.trim();
+    const r1 = await sb.from('sent_notices').insert({ class_id: c.id, step, body: text });
+    if (r1.error) { fail(r1.error, '복사는 됐지만 기록하지 못했어요. 다시 눌러 주세요.'); return; }
+    // 과정 안내가 아직 없을 때만 "이번 시간" 글을 과정 안내로 저장한다 (이미 있으면 그대로 둔다)
+    if (c.course_id && !isBlankNote(nowText)) {
+      const { data: had, error: e0 } = await sb.from('course_guides').select('step').eq('course_id', c.course_id).eq('step', step);
+      if (e0 || (!had.length && !(await saveCourseGuide(c.course_id, step, nowText)))) {
+        if (e0) console.error(e0);
+        toast('복사하고 기록했어요. 다만 과정 안내는 저장하지 못했어요. [공지 저장소]에서 써 주세요.');
+        if (stillCurrent(panel, c.id, step)) { cmp.draft = null; renderComposeTab(panel); }
+        return;
+      }
+    }
     toast('복사하고 기록했어요. 단톡방에 붙여 넣으세요.');
     if (stillCurrent(panel, c.id, step)) {
       cmp.draft = null;

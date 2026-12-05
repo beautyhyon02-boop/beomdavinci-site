@@ -112,3 +112,14 @@ test('previewClasses: 고치던 값을 얹고 보이는 반만, 코드는 빼고
   assert.equal(out[0].enrolled, 0);
   assert.equal(previewClasses([row(1, 1, { capacity: 5 })], { 1: { ...d, capacity: '' } })[0].capacity, null);
 });
+
+test('isBlankNote·effectiveNote: 날짜 한 줄은 내용 없음, 반만의 안내가 과정 안내보다 먼저', async () => {
+  const { isBlankNote, effectiveNote } = await import('../js/logic.js');
+  assert.equal(isBlankNote(''), true);
+  assert.equal(isBlankNote(null), true);
+  assert.equal(isBlankNote('12월 5일 #3차시\n'), true);
+  assert.equal(isBlankNote('12월 5일 #3차시\n이번 시간에는 LLM'), false);
+  assert.equal(effectiveNote('12월 5일 #3차시', '과정 글'), '과정 글');
+  assert.equal(effectiveNote('반 글', '과정 글'), '반 글');
+  assert.equal(effectiveNote(undefined, undefined), '');
+});
