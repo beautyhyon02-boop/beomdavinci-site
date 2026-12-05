@@ -1,14 +1,21 @@
 import { sb, state, toast, fail } from './admin-common.js';
 import { escapeHtml, formatPhone, maskPhone, maskReceipt, validateStudent, firstCharge, todayKST, addDays } from './logic.js';
 
-const ros = { classId: 'all', q: '', unpaid: false, left: false, openId: null, adding: false, data: null };
+const ros = { classId: 'all', q: '', unpaid: false, left: false, openId: null, adding: false, prefill: null, data: null };
 const bound = new WeakSet();
 const won = n => (n === null || n === undefined ? '금액 미정' : n === 0 ? '면제' : `${Number(n).toLocaleString('ko-KR')}원`);
 const classLabel = c => (c ? `${c.day} ${c.time} · ${c.title}` : '반 없음');
 const field = (k, label, v, attrs = '') =>
   `<div class="field"><label for="ros-${k}">${label}</label><input id="ros-${k}" name="${k}" value="${escapeHtml(v ?? '')}" ${attrs} /><div class="error" data-err="${k}" hidden></div></div>`;
 
+// 다른 탭에서 들어올 때: 상담 내용은 한 번만 쓰고, 없으면 목록부터 보여 준다
 export async function renderRosterTab(panel) {
+  ros.adding = false; ros.openId = null; ros.prefill = null;
+  if (state.rosterPrefill) { ros.prefill = state.rosterPrefill; state.rosterPrefill = null; ros.adding = true; }
+  return loadRoster(panel);
+}
+
+async function loadRoster(panel) {
   panel.innerHTML = '<p class="empty">불러오는 중…</p>';
   const [st, cl, ch, rd] = await Promise.all([
     sb.from('students').select('*').order('name'),
@@ -19,8 +26,8 @@ export async function renderRosterTab(panel) {
   const err = st.error || cl.error || ch.error || rd.error;
   if (err) { fail(err, '원생 명단을 불러오지 못했어요.'); panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; return; }
   ros.data = { students: st.data, classes: cl.data, charges: ch.data, rounds: rd.data };
-  if (state.rosterPrefill) { ros.adding = true; ros.openId = null; }
   panel.innerHTML = ros.adding ? addHtml() : ros.openId ? detailHtml() : listHtml();
+  ros.prefill = null;
   if (ros.adding) fillFirstCharge();
   if (!bound.has(panel)) {
     bound.add(panel);
@@ -35,7 +42,8 @@ export async function renderRosterTab(panel) {
   }
 }
 
-function hasUnpaid(sid) { return ros.data.charges.some(c => c.student_id === sid && !c.paid_on); }
+const isUnpaid = c => !c.paid_on && c.amount !== 0;
+function hasUnpaid(sid) { return ros.data.charges.some(c => c.student_id === sid && isUnpaid(c)); }
 
 function filtered() {
   const q = ros.q.trim();
@@ -68,14 +76,14 @@ function rowsHtml() {
   return list.map(s => {
     const cls = ros.data.classes.find(c => c.id === s.class_id);
     const mine = ros.data.charges.filter(c => c.student_id === s.id);
-    const ch = mine.find(c => !c.paid_on) || mine[0];
+    const ch = mine.find(isUnpaid) || mine[0];
     return `
       <div class="card ros-row" data-student="${s.id}">
         <button class="ros-name" type="button" data-ros="open">${escapeHtml(s.name)}</button>
         <div class="line">${escapeHtml(`${s.school} ${s.grade}`.trim() || '-')} · ${escapeHtml(classLabel(cls))}</div>
         <div class="line">어머니 ${escapeHtml(maskPhone(s.mother_phone) || '-')}</div>
         ${ch ? `<label class="check"><input type="checkbox" data-paid="${ch.id}" ${ch.paid_on ? 'checked' : ''} />
-          ${won(ch.amount)}${ch.lessons < 4 ? ` (${ch.lessons}번 치)` : ''} · ${ch.paid_on ? `입금 ${ch.paid_on.slice(5).replace('-', '/')}` : '<span class="unpaid">미납</span>'}</label>`
+          ${won(ch.amount)}${ch.lessons < 4 ? ` (${ch.lessons}번 치)` : ''}${ch.paid_on ? ` · 입금 ${ch.paid_on.slice(5).replace('-', '/')}` : ch.amount === 0 ? '' : ' · <span class="unpaid">미납</span>'}</label>`
           : '<div class="line">수업료 기록 없음</div>'}
         ${s.status === 'left' && s.left_on && s.left_on <= yearAgo ? '<p class="error">퇴원한 지 1년이 지났어요. 삭제를 검토해 주세요.</p>' : ''}
       </div>`;
@@ -98,7 +106,7 @@ function studentFields(s) {
 }
 
 function addHtml() {
-  const p = state.rosterPrefill || {};
+  const p = ros.prefill || {};
   return `
     <div class="toolbar"><h2>학생 추가</h2><button class="btn-ghost" type="button" data-ros="back">목록으로</button></div>
     <form class="card" data-ros-form="new">
@@ -153,6 +161,7 @@ function detailHtml() {
       </div>
     </form>
     <div class="toolbar"><h2>수업료 기록</h2></div>
+    ${addChargeHtml(s)}
     <div class="list">${charges.map(ch => {
       const round = ros.data.rounds.find(r => r.id === ch.round_id);
       const cls = ros.data.classes.find(c => c.id === ch.class_id);
@@ -165,6 +174,20 @@ function detailHtml() {
         <div class="actions"><button class="btn-ghost" type="button" data-ros="charge-save">저장</button></div>
       </div>`;
     }).join('') || '<p class="empty">아직 수업료 기록이 없어요.</p>'}</div>`;
+}
+
+function addChargeHtml(s) {
+  const cls = ros.data.classes.find(c => c.id === s.class_id);
+  if (!cls) return '<p class="hint">반을 정하면 수업료 기록을 추가할 수 있어요.</p>';
+  const amount = s.fee_override ?? cls.fee_amount ?? '';
+  return `<div class="card" data-newcharge>
+    <h4>수업료 기록 추가</h4>
+    <div class="grid2">
+      <div class="field"><label for="ros-nc-lessons">횟수 (1~4)</label><input id="ros-nc-lessons" name="lessons" inputmode="numeric" maxlength="1" value="4" /><div class="error" data-err="lessons" hidden></div></div>
+      <div class="field"><label for="ros-nc-amount">금액 (원, 비우면 미정)</label><input id="ros-nc-amount" name="amount" inputmode="numeric" value="${escapeHtml(amount)}" /><div class="error" data-err="amount" hidden></div></div>
+    </div>
+    <div class="actions"><button class="btn-ghost" type="button" data-ros="charge-add">수업료 기록 추가</button></div>
+  </div>`;
 }
 
 function showErrors(form, errors) {
@@ -180,7 +203,9 @@ async function onChange(e, panel) {
     const id = Number(t.dataset.paid);
     if (!t.checked && !confirm('입금 처리를 취소할까요?')) { t.checked = true; return; }
     const paid_on = t.checked ? todayKST() : null;
+    t.disabled = true;
     const { error } = await sb.from('fee_charges').update({ paid_on }).eq('id', id);
+    t.disabled = false;
     if (error) { t.checked = !t.checked; fail(error); return; }
     const ch = ros.data.charges.find(c => c.id === id);
     ch.paid_on = paid_on;
@@ -194,7 +219,7 @@ async function onClick(e, panel) {
   const btn = e.target.closest('[data-ros]');
   if (!btn || btn.disabled) return;
   const act = btn.dataset.ros;
-  const rerender = () => renderRosterTab(panel);
+  const rerender = () => loadRoster(panel);
   if (act === 'add') { ros.adding = true; ros.openId = null; rerender(); return; }
   if (act === 'back') { ros.adding = false; ros.openId = null; state.rosterPrefill = null; rerender(); return; }
   if (act === 'open') { ros.openId = Number(btn.closest('[data-student]').dataset.student); rerender(); return; }
@@ -211,6 +236,19 @@ async function onClick(e, panel) {
       const { error } = await sb.from('students').delete().eq('id', ros.openId);
       if (error) { fail(error, '삭제하지 못했어요.'); return; }
       ros.openId = null; toast('완전히 삭제했어요'); rerender();
+    } else if (act === 'charge-add') {
+      const box = btn.closest('[data-newcharge]');
+      const s = ros.data.students.find(x => x.id === ros.openId);
+      const lessonsStr = box.querySelector('[name=lessons]').value.trim();
+      const amountStr = box.querySelector('[name=amount]').value.trim();
+      const errs = {};
+      if (!/^[1-4]$/.test(lessonsStr)) errs.lessons = '1~4 중 하나로 써 주세요.';
+      if (amountStr !== '' && !/^\d+$/.test(amountStr)) errs.amount = '숫자로 써 주세요. 모르면 비워 두세요.';
+      showErrors(box, errs);
+      if (Object.keys(errs).length || !s?.class_id) return;
+      const { error } = await sb.from('fee_charges').insert({ student_id: s.id, class_id: s.class_id, round_id: null, lessons: Number(lessonsStr), amount: amountStr === '' ? null : Number(amountStr) });
+      if (error) { fail(error, '수업료 기록을 추가하지 못했어요.'); return; }
+      toast('수업료 기록을 추가했어요'); rerender();
     } else if (act === 'charge-save') {
       const box = btn.closest('[data-charge]');
       const amountStr = box.querySelector('[name=amount]').value.trim();
@@ -230,6 +268,14 @@ async function onSubmit(e, panel) {
   const els = form.elements;
   const input = Object.fromEntries(['name', 'school', 'grade', 'mother_phone', 'cash_receipt_no', 'class_id', 'fee_override', 'joined_on', 'memo'].map(k => [k, els[k].value]));
   const { value, errors } = validateStudent(input);
+  const isNew = form.dataset.rosForm === 'new';
+  const noFirst = isNew && document.getElementById('ros-nofirst').checked;
+  const lessonsStr = isNew ? els.first_lessons.value.trim() : '';
+  const amountStr = isNew ? els.first_amount.value.trim() : '';
+  if (isNew && !noFirst && value.class_id) {
+    if (!/^[1-4]$/.test(lessonsStr)) errors.first_lessons = '1~4 중 하나로 써 주세요.';
+    if (amountStr !== '' && !/^\d+$/.test(amountStr)) errors.first_amount = '숫자로 써 주세요. 모르면 비워 두세요.';
+  }
   showErrors(form, errors);
   if (Object.keys(errors).length) return;
   const submit = form.querySelector('[type=submit]');
@@ -238,14 +284,7 @@ async function onSubmit(e, panel) {
     if (form.dataset.rosForm === 'edit') {
       const { error } = await sb.from('students').update(value).eq('id', ros.openId);
       if (error) { fail(error); return; }
-      toast('저장했어요'); renderRosterTab(panel); return;
-    }
-    const noFirst = document.getElementById('ros-nofirst').checked;
-    const lessonsStr = els.first_lessons.value.trim();
-    const amountStr = els.first_amount.value.trim();
-    if (!noFirst && value.class_id) {
-      if (!/^[1-4]$/.test(lessonsStr)) { toast('첫 수업료 횟수는 1~4로 써 주세요'); return; }
-      if (amountStr !== '' && !/^\d+$/.test(amountStr)) { toast('첫 수업료 금액은 숫자로 써 주세요'); return; }
+      toast('저장했어요'); loadRoster(panel); return;
     }
     const { data: st, error } = await sb.from('students').insert(value).select().single();
     if (error) { fail(error, '학생을 저장하지 못했어요.'); return; }
@@ -254,11 +293,17 @@ async function onSubmit(e, panel) {
         student_id: st.id, class_id: value.class_id, round_id: form.dataset.joinRound ? Number(form.dataset.joinRound) : null,
         lessons: Number(lessonsStr), amount: amountStr === '' ? null : Number(amountStr)
       });
-      if (e2) { fail(e2, '학생은 저장했지만 첫 수업료를 만들지 못했어요. 학생을 열어 확인해 주세요.'); }
+      if (e2) {
+        state.rosterPrefill = null;
+        ros.adding = false; ros.openId = st.id;
+        await loadRoster(panel);
+        fail(e2, '학생은 저장했지만 첫 수업료를 만들지 못했어요. 아래 [수업료 기록 추가]로 다시 넣어 주세요.');
+        return;
+      }
     }
     state.rosterPrefill = null;
     ros.adding = false;
     toast('학생을 추가했어요');
-    renderRosterTab(panel);
+    loadRoster(panel);
   } finally { submit.disabled = false; }
 }
