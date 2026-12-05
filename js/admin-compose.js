@@ -1,8 +1,9 @@
 import { sb, toast, fail, saveCourseGuide } from './admin-common.js';
-import { escapeHtml, koreanDate, feeDue, composeNotice, fitSize, MAX_PHOTOS_PER_UPLOAD, isBlankNote, effectiveNote } from './logic.js';
+import { loadSchedule, scheduleFor } from './admin-schedule.js';
+import { escapeHtml, koreanDate, nextNoticeNo, feeAutoChecked, todayKST, composeNotice, fitSize, MAX_PHOTOS_PER_UPLOAD, isBlankNote, effectiveNote } from './logic.js';
 
 const KINDS = [['now', '이번 시간'], ['next', '다음 시간'], ['prep', '준비물']];
-const cmp = { classId: null, step: null, dateText: null, draft: null, ctx: null, uploading: false };
+const cmp = { classId: null, step: null, dateText: null, draft: null, ctx: null, uploading: false, noticeNo: null, fee: null, feeBlockId: null };
 const bound = new WeakSet();
 
 export async function renderComposeTab(panel) {
@@ -11,12 +12,12 @@ export async function renderComposeTab(panel) {
   if (cls.error) { panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; fail(cls.error, '반 목록을 불러오지 못했어요.'); return; }
   const classes = cls.data;
   if (!classes.length) { panel.innerHTML = '<p class="empty">먼저 [반 관리]에서 반을 추가해 주세요.</p>'; return; }
-  if (!classes.some(c => c.id === cmp.classId)) { cmp.classId = classes[0].id; cmp.step = null; cmp.draft = null; }
+  if (!classes.some(c => c.id === cmp.classId)) { cmp.classId = classes[0].id; cmp.step = null; cmp.draft = null; cmp.noticeNo = null; cmp.fee = null; cmp.feeBlockId = null; cmp.dateText = null; }
   const c = classes.find(x => x.id === cmp.classId);
   if (cmp.step === null || cmp.step > c.total_steps) cmp.step = Math.max(1, c.current_step || 1);
-  if (!cmp.dateText) cmp.dateText = koreanDate(new Date());
+  if (cmp.noticeNo === null) cmp.noticeNo = nextNoticeNo(c.notice_no);
 
-  const [sn, gd, blk, sent, ph] = await Promise.all([
+  const [sn, gd, blk, sent, ph, fr, sdRes] = await Promise.all([
     c.course_id
       ? sb.from('course_snippets').select('*').eq('course_id', c.course_id).eq('step', cmp.step).order('created_at')
       : Promise.resolve({ data: [], error: null }),
@@ -25,16 +26,30 @@ export async function renderComposeTab(panel) {
       : Promise.resolve({ data: [], error: null }),
     sb.from('notice_blocks').select('*').order('sort_order').order('id'),
     sb.from('sent_notices').select('*').eq('class_id', c.id).order('created_at', { ascending: false }).limit(20),
-    sb.from('lesson_photos').select('*').eq('class_id', c.id).eq('step', cmp.step).order('sort_order').order('id')
+    sb.from('lesson_photos').select('*').eq('class_id', c.id).eq('step', cmp.step).order('sort_order').order('id'),
+    sb.from('fee_rounds').select('id, sent_notice_id, seq').eq('class_id', c.id),
+    loadSchedule().then(data => ({ data }), error => ({ error }))
   ]);
   const err = sn.error || gd.error || blk.error || sent.error || ph.error;
   if (err) { panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; fail(err, '불러오지 못했어요.'); return; }
+  if (fr.error) console.error(fr.error);
+  if (sdRes.error) console.error(sdRes.error);
+  const rounds = fr.error ? [] : fr.data;
+  // 날짜 칸 기본값: 수업 일정의 그 차시 날짜 (일정을 못 불러오면 오늘)
+  if (!cmp.dateText) {
+    const l = c.start_date && sdRes.data ? scheduleFor(c, sdRes.data).lessons.find(x => x.step === cmp.step) : null;
+    cmp.dateText = l ? koreanDate(new Date(l.date + 'T12:00:00')) : koreanDate(new Date());
+  }
   const snippets = sn.data;
   // 이번 시간 칸 기본값: 저장된 멘트가 없으면 홈페이지 차시 안내(이 반만의 안내 → 과정 안내)
   const guideText = effectiveNote(c.lesson_notes?.[String(cmp.step)], gd.data[0]?.body);
   const hasGuide = !!gd.data[0];
   const blocks = blk.data;
   const draft = cmp.draft;
+  const feeBlocks = blocks.filter(b => b.is_fee);
+  const otherBlocks = blocks.filter(b => !b.is_fee);
+  if (cmp.feeBlockId === null) cmp.feeBlockId = feeBlocks.some(b => b.id === c.fee_block_id) ? c.fee_block_id : (feeBlocks[0]?.id ?? null);
+  const feeOn = draft ? draft.fee : feeAutoChecked(cmp.noticeNo);
 
   let photoUrls = [];
   if (ph.data.length) {
@@ -57,16 +72,20 @@ export async function renderComposeTab(panel) {
       </div>`;
   };
 
-  const checkedBlock = b => draft ? draft.blocks.includes(b.id) : (b.is_fee && feeDue(cmp.step, c.fee_every));
+  const checkedBlock = b => draft ? draft.blocks.includes(b.id) : false;
 
   panel.innerHTML = `
     <div class="toolbar"><h2>공지 만들기</h2></div>
     <div class="card">
-      <div class="grid3">
+      <div class="grid2">
         <div class="field"><label for="cmp-class">반</label>
           <select id="cmp-class">${classes.map(x => `<option value="${x.id}" ${x.id === c.id ? 'selected' : ''}>${escapeHtml(x.day)} ${escapeHtml(x.time)} · ${escapeHtml(x.title)}</option>`).join('')}</select></div>
-        <div class="field"><label for="cmp-step">차시</label>
+        <div class="field"><label for="cmp-step">책 진도 차시 (홈페이지 안내)</label>
           <select id="cmp-step">${Array.from({ length: c.total_steps }, (_, i) => `<option value="${i + 1}" ${i + 1 === cmp.step ? 'selected' : ''}>${i + 1}차시${i + 1 === c.current_step ? ' (현재)' : ''}</option>`).join('')}</select></div>
+      </div>
+      <div class="grid2">
+        <div class="field"><label for="cmp-no">공지 번호</label>
+          <select id="cmp-no">${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === cmp.noticeNo ? 'selected' : ''}>#${n}${n === nextNoticeNo(c.notice_no) ? ' (다음 번호)' : ''}</option>`).join('')}</select></div>
         <div class="field"><label for="cmp-date">날짜</label><input id="cmp-date" value="${escapeHtml(cmp.dateText)}" /></div>
       </div>
     </div>
@@ -74,8 +93,18 @@ export async function renderComposeTab(panel) {
     ${KINDS.map(([k, l]) => kindHtml(k, l)).join('')}
 
     <div class="box">
-      <h4>수강 안내문 (넣기/빼기)</h4>
-      ${blocks.map(b => `<label class="opt"><input type="checkbox" data-block="${b.id}" ${checkedBlock(b) ? 'checked' : ''} /><span><strong>${escapeHtml(b.title)}</strong>${b.is_fee && feeDue(cmp.step, c.fee_every) ? ' · 이번 차시 자동 체크' : ''}<br>${escapeHtml(b.body)}</span></label>`).join('') || '<p class="hint">[공지 저장소]에서 수강 안내문을 추가할 수 있어요.</p>'}
+      <h4>수업료 공지</h4>
+      ${feeBlocks.length ? `
+      <label class="check" style="margin-top:0"><input type="checkbox" id="cmp-fee" ${feeOn ? 'checked' : ''} /> 이번 공지에 수업료 안내 넣기${feeAutoChecked(cmp.noticeNo) ? ' (#4라 자동 체크)' : ''}</label>
+      ${feeBlocks.length > 1 ? `<div class="field"><label for="cmp-fee-block">어떤 문구</label><select id="cmp-fee-block">${feeBlocks.map(b => `<option value="${b.id}" ${b.id === cmp.feeBlockId ? 'selected' : ''}>${escapeHtml(b.title)}</option>`).join('')}</select></div>` : ''}
+      <p class="hint">${escapeHtml(feeBlocks.find(b => b.id === cmp.feeBlockId)?.body ?? '')}</p>
+      <p class="hint">넣어서 기록하면 이 반 학생들에게 ${cmp.noticeNo === 4 ? '다음 4번' : '이번 회차'} 수업료 칸이 "미납"으로 생겨요(이미 있으면 새로 생기지 않아요).</p>`
+      : '<p class="hint">[공지 저장소]의 "수업료 공지 문구"에 문구를 저장하면 여기서 넣을 수 있어요.</p>'}
+    </div>
+
+    <div class="box">
+      <h4>그 밖의 안내문 (넣기/빼기)</h4>
+      ${otherBlocks.map(b => `<label class="opt"><input type="checkbox" data-block="${b.id}" ${checkedBlock(b) ? 'checked' : ''} /><span><strong>${escapeHtml(b.title)}</strong><br>${escapeHtml(b.body)}</span></label>`).join('') || '<p class="hint">[공지 저장소]에서 안내문을 추가할 수 있어요.</p>'}
     </div>
 
     <div class="box">
@@ -95,9 +124,9 @@ export async function renderComposeTab(panel) {
 
     <div class="toolbar"><h2>이 반이 보낸 공지 (최근 20개)</h2></div>
     <div class="list">${sent.data.map(s => `
-      <details class="step-box"><summary>${s.step}차시 · ${new Date(s.created_at).toLocaleString('ko-KR')}</summary><div class="preview" style="margin-top:8px">${escapeHtml(s.body)}</div></details>`).join('') || '<p class="empty">아직 보낸 공지가 없어요.</p>'}</div>`;
+      <details class="step-box"><summary>#${s.notice_no ?? '-'} · 책 ${s.step}차시${s.with_fee ? ' · 수업료' : ''} · ${new Date(s.created_at).toLocaleString('ko-KR')}</summary><div class="preview" style="margin-top:8px">${escapeHtml(s.body)}</div>${rounds.find(r => r.sent_notice_id === s.id) ? `<div class="actions"><button class="btn-danger" type="button" data-cmp="cancel-round" data-round="${rounds.find(r => r.sent_notice_id === s.id).id}">수업료 회차 취소</button></div>` : ''}</details>`).join('') || '<p class="empty">아직 보낸 공지가 없어요.</p>'}</div>`;
 
-  cmp.ctx = { c, snippets, blocks };
+  cmp.ctx = { c, snippets, blocks, sent: sent.data };
   updatePreview();
 
   if (!bound.has(panel)) {
@@ -112,7 +141,10 @@ function readDraft() {
   const get = k => document.getElementById(`txt-${k}`)?.value ?? '';
   return {
     now: get('now'), next: get('next'), prep: get('prep'),
-    blocks: Array.from(document.querySelectorAll('[data-block]:checked')).map(el => Number(el.dataset.block))
+    blocks: Array.from(document.querySelectorAll('[data-block]:checked')).map(el => Number(el.dataset.block)),
+    fee: !!document.getElementById('cmp-fee')?.checked,
+    feeBlockId: Number(document.getElementById('cmp-fee-block')?.value) || cmp.feeBlockId,
+    noticeNo: Number(document.getElementById('cmp-no')?.value) || cmp.noticeNo
   };
 }
 
@@ -129,8 +161,11 @@ function currentText() {
   const d = readDraft();
   return composeNotice({
     dateText: document.getElementById('cmp-date').value.trim(),
-    step: cmp.step, now: d.now, next: d.next, prep: d.prep,
-    blocks: ctx.blocks.filter(b => d.blocks.includes(b.id)).map(b => b.body)
+    step: d.noticeNo, now: d.now, next: d.next, prep: d.prep,
+    blocks: [
+      ...ctx.blocks.filter(b => !b.is_fee && d.blocks.includes(b.id)).map(b => b.body),
+      ...(d.fee ? ctx.blocks.filter(b => b.id === d.feeBlockId).map(b => b.body) : [])
+    ]
   });
 }
 
@@ -142,8 +177,10 @@ function updatePreview() {
 function onComposeChange(e, panel) {
   const t = e.target;
   const ctx = cmp.ctx;
-  if (t.id === 'cmp-class') { cmp.classId = Number(t.value); cmp.step = null; cmp.draft = null; renderComposeTab(panel); return; }
-  if (t.id === 'cmp-step') { cmp.step = Number(t.value); cmp.draft = null; renderComposeTab(panel); return; }
+  if (t.id === 'cmp-class') { cmp.classId = Number(t.value); cmp.step = null; cmp.draft = null; cmp.noticeNo = null; cmp.fee = null; cmp.feeBlockId = null; cmp.dateText = null; renderComposeTab(panel); return; }
+  if (t.id === 'cmp-step') { cmp.step = Number(t.value); cmp.draft = null; cmp.dateText = null; renderComposeTab(panel); return; }
+  if (t.id === 'cmp-no') { cmp.noticeNo = Number(t.value); cmp.draft = readDraft(); cmp.draft.fee = feeAutoChecked(cmp.noticeNo); renderComposeTab(panel); return; }
+  if (t.id === 'cmp-fee-block') { cmp.feeBlockId = Number(t.value); cmp.draft = readDraft(); renderComposeTab(panel); return; }
   if (t.id === 'cmp-date') { cmp.dateText = t.value.trim(); return; }
   if (t.id === 'cmp-photos') { const files = Array.from(t.files || []); t.value = ''; uploadPhotos(files, panel); return; }
   const m = t.name?.match(/^pick-(now|next|prep)$/);
@@ -182,24 +219,46 @@ async function runComposeAction(btn, panel) {
     const step = cmp.step;
     const text = currentText();
     try { await navigator.clipboard.writeText(text); } catch { window.prompt('아래 공지를 복사해 주세요.', text); }
-    const nowText = readDraft().now.trim();
-    const r1 = await sb.from('sent_notices').insert({ class_id: c.id, step, body: text });
-    if (r1.error) { fail(r1.error, '복사는 됐지만 기록하지 못했어요. 다시 눌러 주세요.'); return; }
+    const d = readDraft();
+    const nowText = d.now.trim();
+    const todayStr = todayKST();
+    const sentToday = cmp.ctx.sent.some(x => todayKST(new Date(x.created_at)) === todayStr);
+    const resend = sentToday && confirm('오늘 이 반에 이미 기록한 공지가 있어요.\n다시 보낸 같은 공지인가요?\n\n[확인] 다시 보낸 공지 (공지 번호를 넘기지 않아요)\n[취소] 새 공지로 기록');
+    const { data: rec, error: e1 } = await sb.rpc('record_notice', {
+      p_class_id: c.id, p_book_step: step, p_notice_no: d.noticeNo, p_body: text, p_with_fee: d.fee, p_resend: resend
+    });
+    if (e1) { fail(e1, '복사는 됐지만 기록하지 못했어요. 다시 눌러 주세요.'); return; }
+    if (d.fee && d.feeBlockId && d.feeBlockId !== c.fee_block_id) {
+      const { error: e2 } = await sb.from('classes').update({ fee_block_id: d.feeBlockId }).eq('id', c.id);
+      if (e2) console.error(e2);
+    }
+    cmp.noticeNo = null; cmp.dateText = null;
+    const doneMsg = rec?.charges ? `복사하고 기록했어요. 수업료 칸 ${rec.charges}개를 만들었어요.` : '복사하고 기록했어요. 단톡방에 붙여 넣으세요.';
     // 과정 안내가 아직 없을 때만 "이번 시간" 글을 과정 안내로 저장한다 (이미 있으면 그대로 둔다)
     if (c.course_id && !isBlankNote(nowText)) {
       const { data: had, error: e0 } = await sb.from('course_guides').select('step').eq('course_id', c.course_id).eq('step', step);
       if (e0 || (!had.length && !(await saveCourseGuide(c.course_id, step, nowText)))) {
         if (e0) console.error(e0);
-        toast('복사하고 기록했어요. 다만 과정 안내는 저장하지 못했어요. [공지 저장소]에서 써 주세요.');
+        toast(`${doneMsg} 다만 과정 안내는 저장하지 못했어요. [공지 저장소]에서 써 주세요.`);
         if (stillCurrent(panel, c.id, step)) { cmp.draft = null; renderComposeTab(panel); }
         return;
       }
     }
-    toast('복사하고 기록했어요. 단톡방에 붙여 넣으세요.');
+    toast(doneMsg);
     if (stillCurrent(panel, c.id, step)) {
       cmp.draft = null;
       renderComposeTab(panel);
     }
+  } else if (act === 'cancel-round') {
+    if (!confirm('이 회차의 수업료 칸을 모두 지울까요? (입금된 칸이 있으면 지울 수 없어요)')) return;
+    const { error } = await sb.rpc('cancel_fee_round', { p_round_id: Number(btn.dataset.round) });
+    if (error) {
+      if (String(error.message || '').includes('paid')) { console.error(error); toast('입금 처리된 학생이 있어 취소할 수 없어요. [원생 명단]에서 먼저 입금을 취소해 주세요.'); }
+      else fail(error, '회차를 취소하지 못했어요.');
+      return;
+    }
+    toast('수업료 회차를 취소했어요');
+    if (panel.isConnected) renderComposeTab(panel);
   } else if (act === 'pick-photos') {
     document.getElementById('cmp-photos').click();
   } else if (act === 'del-photo') {
