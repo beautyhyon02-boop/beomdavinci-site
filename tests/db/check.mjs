@@ -1,0 +1,93 @@
+// 실행: npm i --no-save --prefix tests/db @electric-sql/pglite@0.2.17 && node tests/db/check.mjs
+import { createRequire } from 'node:module';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join, dirname } from 'node:path';
+import assert from 'node:assert/strict';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const { PGlite } = createRequire(join(here, 'package.json'))('@electric-sql/pglite');
+const db = new PGlite();
+const q = async (sql, params) => (await db.query(sql, params)).rows;
+const ADMIN = '00000000-0000-0000-0000-000000000001';
+
+await db.exec(`
+create role anon; create role authenticated; create role service_role;
+create schema auth;
+create table auth.users (id uuid primary key);
+create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
+create schema storage;
+create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text);
+alter table storage.objects enable row level security;
+`);
+const migDir = join(here, '..', '..', 'supabase', 'migrations');
+for (const f of readdirSync(migDir).filter(f => f.endsWith('.sql')).sort()) {
+  await db.exec(readFileSync(join(migDir, f), 'utf8'));
+}
+await db.exec(`insert into auth.users values ('${ADMIN}'); insert into public.admins (user_id) values ('${ADMIN}'); set test.uid = '${ADMIN}';`);
+
+const checks = [];
+const check = (name, fn) => checks.push([name, fn]);
+// ---- 과제별 확인을 아래에 더한다 ----
+check('0008: record_notice — 번호·회차·수업료 칸, 다시 보내기, 중복 없음', async () => {
+  const [{ id: cls }] = await q(`insert into public.classes (day, title, parent_code, fee_amount) values ('토','시험반','0001',10000) returning id`);
+  const [{ id: s1 }] = await q(`insert into public.students (name, class_id) values ('학생A', $1) returning id`, [cls]);
+  await q(`insert into public.students (name, class_id, fee_override) values ('학생B', $1, 0)`, [cls]);
+  await q(`insert into public.students (name, class_id, status, left_on) values ('학생C', $1, 'left', current_date)`, [cls]);
+  const rec = async (no, fee, resend = false) => (await q(`select public.record_notice($1, 1, $2, '본문', $3, $4) r`, [cls, no, fee, resend]))[0].r;
+  let r = await rec(1, false);
+  assert.equal(r.cycle_no, 1); assert.equal(r.charges, 0);
+  await rec(2, false); await rec(3, false);
+  r = await rec(4, true);
+  assert.equal(r.charges, 2); // 퇴원생 빼고 2명
+  const rows = await q(`select s.name, c.amount, c.lessons, fr.seq from public.fee_charges c join public.students s on s.id = c.student_id join public.fee_rounds fr on fr.id = c.round_id order by s.name`);
+  assert.deepEqual(rows, [{ name: '학생A', amount: 10000, lessons: 4, seq: 2 }, { name: '학생B', amount: 0, lessons: 4, seq: 2 }]);
+  r = await rec(4, true, true); // 같은 공지 다시
+  assert.equal(r.charges, 0); assert.equal(r.notice_no, 4); assert.equal(r.cycle_no, 1);
+  r = await rec(1, false);
+  assert.equal(r.cycle_no, 2);
+  r = await rec(2, true); // #2에서 독촉 → 지금 회차(2), 이미 있으니 새 칸 없음
+  assert.equal(r.charges, 0);
+  assert.equal((await q(`select count(*)::int n from public.fee_rounds where class_id = $1`, [cls]))[0].n, 1);
+  assert.equal((await q(`select count(*)::int n from public.sent_notices where class_id = $1`, [cls]))[0].n, 7);
+  await q(`update public.fee_charges set paid_on = current_date where student_id = $1`, [s1]);
+});
+
+check('0008: cancel_fee_round — 입금 있으면 거절, 없으면 칸까지 지움', async () => {
+  const [{ id: round }] = await q(`select id from public.fee_rounds order by id limit 1`);
+  await assert.rejects(q(`select public.cancel_fee_round($1)`, [round]), /paid/);
+  await q(`update public.fee_charges set paid_on = null`);
+  await q(`select public.cancel_fee_round($1)`, [round]);
+  assert.equal((await q(`select count(*)::int n from public.fee_charges where round_id = $1`, [round]))[0].n, 0);
+});
+
+check('0008: 명단으로 인원 세기 — 켜면 맞추고, 퇴원·반 옮기기에 따라 바뀜', async () => {
+  const [{ id: a }] = await q(`insert into public.classes (day, title, parent_code, enrolled) values ('월','가반','0002', 9) returning id`);
+  const [{ id: b }] = await q(`insert into public.classes (day, title, parent_code, count_from_roster) values ('화','나반','0003', true) returning id`);
+  const [{ id: st }] = await q(`insert into public.students (name, class_id) values ('학생D', $1) returning id`, [a]);
+  assert.equal((await q(`select enrolled from public.classes where id = $1`, [a]))[0].enrolled, 9); // 꺼져 있으면 그대로
+  await q(`update public.classes set count_from_roster = true where id = $1`, [a]);
+  assert.equal((await q(`select enrolled from public.classes where id = $1`, [a]))[0].enrolled, 1);
+  await q(`update public.students set class_id = $1 where id = $2`, [b, st]);
+  assert.deepEqual((await q(`select id, enrolled from public.classes where id in ($1, $2) order by id`, [a, b])).map(r => r.enrolled), [0, 1]);
+  await q(`update public.students set status = 'left' where id = $1`, [st]);
+  assert.equal((await q(`select enrolled from public.classes where id = $1`, [b]))[0].enrolled, 0);
+  await q(`update public.classes set enrolled = 5 where id = $1`, [b]); // 켜져 있으면 손으로 바꿔도 명단 수
+  assert.equal((await q(`select enrolled from public.classes where id = $1`, [b]))[0].enrolled, 0);
+});
+
+check('0008: 관리자가 아니면 함수 거절, anon 권한 없음', async () => {
+  await db.exec(`set test.uid = ''`);
+  await assert.rejects(q(`select public.record_notice(1, 1, 1, 'x', false, false)`), /not admin/);
+  await db.exec(`set test.uid = '${ADMIN}'`);
+  const grants = await q(`select table_name from information_schema.role_table_grants where grantee = 'anon' and table_name in ('students','fee_rounds','fee_charges')`);
+  assert.deepEqual(grants, []);
+});
+
+let failed = 0;
+for (const [name, fn] of checks) {
+  try { await fn(); console.log('ok  ', name); } catch (e) { failed++; console.log('FAIL', name, '\n     ', e.message); }
+}
+console.log(`${checks.length - failed}/${checks.length} 통과`);
+process.exit(failed ? 1 : 0);
