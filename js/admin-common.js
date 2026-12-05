@@ -2,7 +2,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 export const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-export const state = { classes: [], courses: [], consents: [], guides: [], tab: 'classes' };
+export const state = { classes: [], courses: [], consents: [], guides: [], schedule: null, rosterPrefill: null, tab: 'classes' };
 
 export function toast(msg) {
   const el = document.getElementById('toast');
