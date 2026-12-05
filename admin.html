@@ -48,6 +48,12 @@
     .ros-row .ros-name { font-size: 17px; font-weight: 800; color: var(--primary-strong); background: none; border: 0; padding: 0; text-align: left; }
     .ros-row .line { font-size: 15px; color: var(--sub); font-weight: 600; }
     .unpaid { color: var(--danger); }
+    .fee-row { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+    .fee-row:first-of-type { border-top: 0; }
+    .fee-row .ros-name { font-size: 17px; font-weight: 800; color: var(--primary-strong); background: none; border: 0; padding: 0; text-align: left; }
+    .fee-row .amt { font-size: 15px; font-weight: 700; color: var(--sub); }
+    .fee-row .check { margin-top: 0; }
+    .fee-row .older { grid-column: 1 / -1; font-size: 14px; font-weight: 800; }
     .opt { display: flex; gap: 10px; align-items: flex-start; background: #fff; border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 8px; font-size: 15px; line-height: 1.6; cursor: pointer; }
     .opt input { width: 20px; height: 20px; margin-top: 3px; accent-color: var(--primary); flex: 0 0 auto; }
     .preview { white-space: pre-wrap; background: #fff; border: 1.5px solid var(--line); border-radius: 12px; padding: 14px; font-size: 15px; line-height: 1.7; min-height: 160px; }

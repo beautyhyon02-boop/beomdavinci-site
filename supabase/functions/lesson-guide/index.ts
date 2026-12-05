@@ -12,7 +12,7 @@ const json = (body: unknown, status = 200) =>
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return json({ status: 'wrong' }, 405);
-  let input: { class_id?: unknown; code?: unknown; consent?: { student_name?: unknown; agreed?: unknown; version?: unknown } };
+  let input: { class_id?: unknown; code?: unknown; consent?: { student_name?: unknown; agreed?: unknown; version?: unknown }; phone4?: unknown };
   try { input = await req.json(); } catch { return json({ status: 'wrong' }, 400); }
   const classId = Number(input?.class_id);
   const code = String(input?.code ?? '');
@@ -52,5 +52,12 @@ Deno.serve(async (req) => {
       if (url) (photos[String(r.step)] ??= []).push(url);
     });
   }
-  return json({ status: 'ok', notes: result.notes, photos });
+  // 수업료: 학생 이름 + 어머니 전화 뒤 4자리가 명단과 맞을 때만 그 학생 상태 (실패해도 안내는 그대로 보여 줌)
+  const phone4 = String(input?.phone4 ?? '');
+  let fee: string | null = null;
+  if (/^\d{4}$/.test(phone4)) {
+    const { data: fs, error: ef } = await sb.rpc('parent_fee_status', { p_class_id: classId, p_name: studentName, p_phone4: phone4 });
+    if (ef) console.error(ef); else fee = typeof fs === 'string' ? fs : null;
+  }
+  return json({ status: 'ok', notes: result.notes, photos, fee });
 });

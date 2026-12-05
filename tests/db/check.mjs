@@ -147,6 +147,49 @@ check('0009: 표·권한·공개 함수', async () => {
   assert.equal(fn[0].ok, true);
 });
 
+check('0010: start_fee_round — 공지 없이 회차, 다음 회차는 +1, 퇴원생·이미 칸 있는 학생 빼기', async () => {
+  const [{ id: cls }] = await q(`insert into public.classes (day, title, parent_code, fee_amount) values ('수','체크반','0010',200000) returning id`);
+  const [{ id: a }] = await q(`insert into public.students (name, class_id, mother_phone) values ('김 하늘', $1, '01012345678') returning id`, [cls]);
+  const [{ id: b }] = await q(`insert into public.students (name, class_id, fee_override) values ('학생F', $1, 0) returning id`, [cls]);
+  await q(`insert into public.students (name, class_id, status) values ('학생G', $1, 'left')`, [cls]);
+  const start = async () => (await q(`select public.start_fee_round($1) r`, [cls]))[0].r;
+  let r = await start();
+  assert.equal(r.seq, 1); assert.equal(r.charges, 2);
+  r = await start();
+  assert.equal(r.seq, 2); assert.equal(r.charges, 2);
+  // 공지로 같은 회차가 오면 새 칸 없음: #1(cycle 1) → #4 수업료 → seq 2 는 이미 있음
+  await q(`select public.record_notice($1, 1, 1, 'x', false, false)`, [cls]);
+  const rn = (await q(`select public.record_notice($1, 1, 4, 'x', true, false) r`, [cls]))[0].r;
+  assert.equal(rn.charges, 0);
+  assert.deepEqual((await q(`select amount from public.fee_charges where student_id = $1 order by seq`, [b])).map(x => x.amount), [0, 0]);
+  await db.exec(`set test.uid = ''`);
+  await assert.rejects(q(`select public.start_fee_round($1)`, [cls]), /not admin/);
+  await db.exec(`set test.uid = '${ADMIN}'`);
+});
+
+check('0010: parent_fee_status — 이름+전화 뒤 4자리, 미납·면제·미정, 틀리면 10번에 잠김, 바깥 권한 없음', async () => {
+  const [{ id: cls }] = await q(`select id from public.classes where title = '체크반'`);
+  const st = async (name, p4) => (await q(`select public.parent_fee_status($1, $2, $3) r`, [cls, name, p4]))[0].r;
+  assert.equal(await st('김하늘', '5678'), 'unpaid'); // 띄어쓰기 달라도 같은 이름
+  await q(`update public.fee_charges set paid_on = current_date where student_id = (select id from public.students where name = '김 하늘')`);
+  assert.equal(await st(' 김 하늘 ', '5678'), 'paid');
+  await q(`update public.fee_charges set paid_on = null, amount = null where student_id = (select id from public.students where name = '김 하늘')`);
+  assert.equal(await st('김하늘', '5678'), 'paid'); // 금액 미정은 학부모에게 미납으로 안 보임
+  assert.equal(await st('김하늘', '1234'), 'nomatch');
+  assert.equal(await st('학생F', ''), 'nomatch'); // 전화 없는 학생은 못 찾음
+  for (let i = 0; i < 8; i++) await st('없는학생', '0000');
+  assert.equal(await st('김하늘', '5678'), 'locked');
+  await db.exec(`set role anon`);
+  try {
+    await assert.rejects(q(`select public.parent_fee_status(1, 'x', '0000')`), /permission denied/);
+    await assert.rejects(q(`select * from public.family_attempts`), /permission denied/);
+    await assert.rejects(q(`select public.start_fee_round(1)`), /permission denied/);
+  } finally { await db.exec(`reset role`); }
+  await db.exec(`set role authenticated`);
+  try { await assert.rejects(q(`select public.parent_fee_status(1, 'x', '0000')`), /permission denied/); }
+  finally { await db.exec(`reset role`); }
+});
+
 let failed = 0;
 for (const [name, fn] of checks) {
   try { await fn(); console.log('ok  ', name); } catch (e) { failed++; console.log('FAIL', name, '\n     ', e.message); }

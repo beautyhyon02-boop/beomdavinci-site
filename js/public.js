@@ -114,20 +114,28 @@ async function loadClasses() {
   renderCourses();
 }
 
-async function fetchGuide(classId, code, name) {
+async function fetchGuide(classId, code, name, phone4 = '') {
   const { data, error } = await sb.functions.invoke('lesson-guide', {
-    body: { class_id: classId, code, consent: { student_name: name, agreed: true, version: CONSENT_VERSION } }
+    body: { class_id: classId, code, consent: { student_name: name, agreed: true, version: CONSENT_VERSION }, phone4 }
   });
   if (error) throw error;
-  return data; // {status, notes?, photos?}
+  return data; // {status, notes?, photos?, fee?: 'unpaid'|'paid'|'nomatch'|'locked'|null}
+}
+
+// 저장해 둔 어머니 전화 뒤 4자리: 명단과 안 맞으면 지운다(틀린 번호로 계속 묻지 않게)
+function savePhone4(classId, phone4) {
+  const access = readAccess();
+  if (!access[classId]) return;
+  if (phone4) access[classId].phone4 = phone4; else delete access[classId].phone4;
+  writeAccess(access);
 }
 
 async function requestGuide(classId, step) {
   const saved = PREVIEW ? null : savedAccess(classId);
   if (saved) {
     try {
-      const res = await fetchGuide(classId, saved.code, saved.name);
-      if (res.status === 'ok') { openDotInfo(classId, step, res); return; }
+      const res = await fetchGuide(classId, saved.code, saved.name, saved.phone4 || '');
+      if (res.status === 'ok') { if (res.fee === 'nomatch') savePhone4(classId, ''); openDotInfo(classId, step, res); return; }
       if (res.status === 'wrong' || res.status === 'consent_required') {
         const access = readAccess();
         delete access[classId];
@@ -152,6 +160,10 @@ function openParentCodePrompt(classId, step) {
       <label for="studentNameInput">학생 이름</label>
       <input id="studentNameInput" maxlength="30" placeholder="홍길동" autocomplete="off" />
     </div>
+    <div class="field">
+      <label for="phone4Input">어머니 전화번호 뒤 4자리 (수업료 확인용, 선택)</label>
+      <input id="phone4Input" inputmode="numeric" maxlength="4" placeholder="숫자 4자리" autocomplete="off" />
+    </div>
     <div class="modal-box">
       <h3>사진·안내 공개 동의 (필수)</h3>
       <p>${escapeHtml(CONSENT_TEXT)}</p>
@@ -169,6 +181,8 @@ function openParentCodePrompt(classId, step) {
   const input = document.getElementById('parentCodeInput');
   input.addEventListener('input', () => { input.value = input.value.replace(/\D/g, '').slice(0, 4); });
   input.addEventListener('keydown', e => { if (e.key === 'Enter') submitParentCode(); });
+  const p4 = document.getElementById('phone4Input');
+  p4.addEventListener('input', () => { p4.value = p4.value.replace(/\D/g, '').slice(0, 4); });
   document.getElementById('parentCodeSubmit').addEventListener('click', submitParentCode);
 }
 
@@ -182,19 +196,21 @@ async function submitParentCode() {
   const code = (input.value || '').replace(/\D/g, '');
   const name = (document.getElementById('studentNameInput').value || '').trim();
   const agreed = document.getElementById('consentCheck').checked;
+  const phone4 = (document.getElementById('phone4Input').value || '').replace(/\D/g, '');
   const show = msg => { error.hidden = false; error.textContent = msg; };
   if (!/^\d{4}$/.test(code)) { show('숫자 4자리를 정확히 입력해 주세요.'); return; }
   if (!name || name.length > 30) { show('학생 이름을 입력해 주세요.'); return; }
+  if (phone4 && !/^\d{4}$/.test(phone4)) { show('전화번호 뒤 4자리는 숫자 4개로 입력하시거나 비워 두세요.'); return; }
   if (!agreed) { show('사진·안내 공개에 동의해 주셔야 볼 수 있습니다.'); return; }
   if (PREVIEW) { show('미리보기에서는 여기까지만 볼 수 있습니다.'); return; }
   button.disabled = true;
   try {
-    const res = await fetchGuide(target.classId, code, name);
+    const res = await fetchGuide(target.classId, code, name, phone4);
     if (res.status === 'locked') { show('틀린 입력이 많아 잠시 잠겼습니다. 1시간 뒤에 다시 시도하시거나 학원으로 문의해 주세요.'); return; }
     if (res.status === 'consent_required') { show('동의 문구가 바뀌었습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.'); return; }
     if (res.status !== 'ok') { show('열람 코드가 올바르지 않습니다.'); return; }
     const access = readAccess();
-    access[target.classId] = { code, name, version: CONSENT_VERSION };
+    access[target.classId] = { code, name, version: CONSENT_VERSION, ...(phone4 && res.fee !== 'nomatch' ? { phone4 } : {}) };
     writeAccess(access);
     pending = null;
     openDotInfo(target.classId, target.step, res);
@@ -223,16 +239,62 @@ function openDotInfo(classId, step, guide) {
       <div class="photo-grid">${photos.map((u, i) => `<a href="${escapeHtml(u)}" target="_blank" rel="noopener"><img src="${escapeHtml(u)}" alt="${step}차시 수업 사진 ${i + 1}" loading="lazy" /></a>`).join('')}</div>
       <p class="hint">사진을 누르면 크게 볼 수 있습니다. 사진 주소는 1시간 뒤 만료됩니다.</p>
     </div>` : '';
+  const fee = guide.fee;
+  const feeTop = fee === 'unpaid' ? `
+    <div class="modal-box" style="background:var(--danger-soft);border-color:var(--danger)">
+      <h3 style="color:var(--danger);font-size:19px">수업료 미납 중</h3>
+      <p style="color:var(--danger);font-weight:700">아직 입금이 확인되지 않은 수업료가 있습니다. 이미 입금하셨다면 학원으로 알려 주세요.</p>
+    </div>`
+    : fee === 'paid' ? '<p class="hint" style="margin-top:10px;font-weight:700">수업료: 미납 없음</p>' : '';
+  // fee 가 없으면(옛 서버) 아무것도 안 보임. 번호를 아직 안 넣었거나 안 맞으면 아래에 확인 칸.
+  const feeAsk = fee === 'locked' ? '<p class="hint">수업료 확인은 잠시 후 다시 해 주세요.</p>'
+    : (fee === null || fee === 'nomatch') ? `
+    <div class="modal-box"><h3>수업료 납부 확인</h3>
+      <p>${fee === 'nomatch' ? '학생 이름이나 번호가 학원 명단과 다릅니다. 학원에 알려 주신 어머니 전화번호 뒤 4자리를 입력해 주세요.' : '어머니 전화번호 뒤 4자리를 입력하시면 수업료 미납 여부를 함께 보여 드립니다.'}</p>
+      <div class="field"><label for="feePhone4">어머니 전화번호 뒤 4자리</label><input id="feePhone4" inputmode="numeric" maxlength="4" placeholder="숫자 4자리" autocomplete="off" /></div>
+      <div id="feePhone4Error" class="error" hidden></div>
+      <div class="modal-actions" style="margin-top:10px"><button class="btn-ghost" type="button" id="feePhone4Submit">수업료 확인</button></div>
+    </div>` : '';
   openModal(`
     <h2 id="modalTitle" class="modal-title">${escapeHtml(item.title)}</h2>
     <p id="modalSub" class="modal-sub">${step}차시 안내${l ? ` · ${mdKo(l.date)}(${weekdayKo(l.date)})${step > cur ? ' 예정' : ''}` : ''}</p>
+    ${feeTop}
     <div class="modal-box"><h3>${step}차시 진행 상태</h3><p>${stateText}</p></div>
     <div class="modal-box"><h3>수업 안내</h3><p>${escapeHtml(lessonText)}</p></div>
     ${photoHtml}
+    ${feeAsk}
     <div class="modal-actions">
       <button class="btn" type="button" data-inquiry>상담 신청</button>
       <button class="btn-ghost" type="button" data-close>닫기</button>
     </div>`, '.btn');
+  const feeBtn = document.getElementById('feePhone4Submit');
+  if (feeBtn) {
+    const p4 = document.getElementById('feePhone4');
+    p4.addEventListener('input', () => { p4.value = p4.value.replace(/\D/g, '').slice(0, 4); });
+    feeBtn.addEventListener('click', () => checkFee(classId, step));
+  }
+}
+
+async function checkFee(classId, step) {
+  const btn = document.getElementById('feePhone4Submit');
+  const err = document.getElementById('feePhone4Error');
+  const phone4 = (document.getElementById('feePhone4').value || '').replace(/\D/g, '');
+  const show = msg => { err.hidden = false; err.textContent = msg; };
+  if (!/^\d{4}$/.test(phone4)) { show('숫자 4자리를 입력해 주세요.'); return; }
+  const saved = savedAccess(classId);
+  if (!saved) { show('처음부터 다시 열어 주세요.'); return; }
+  btn.disabled = true;
+  try {
+    const res = await fetchGuide(classId, saved.code, saved.name, phone4);
+    if (res.status !== 'ok') { show('잠시 후 다시 시도해 주세요.'); return; }
+    if (res.fee === 'unpaid' || res.fee === 'paid') savePhone4(classId, phone4);
+    openDotInfo(classId, step, res);
+  } catch (e) {
+    console.error(e);
+    show('잠시 후 다시 시도해 주세요.');
+  } finally {
+    if (document.getElementById('feePhone4Submit')) btn.disabled = false;
+  }
 }
 
 function openInquiry() {

@@ -23,7 +23,7 @@ async function loadRoster(panel) {
     sb.from('students').select('*').order('name'),
     sb.from('classes').select('id, day, time, title, fee_amount, notice_no, cycle_no, sort_order').order('sort_order').order('id'),
     sb.from('fee_charges').select('*').order('created_at', { ascending: false }).order('id', { ascending: false }),
-    sb.from('fee_rounds').select('id, class_id, seq')
+    sb.from('fee_rounds').select('id, class_id, seq, created_at')
   ]);
   const err = st.error || cl.error || ch.error || rd.error;
   if (err) { fail(err, '원생 명단을 불러오지 못했어요.'); panel.innerHTML = '<p class="empty">불러오지 못했어요. 새로고침해 주세요.</p>'; return; }
@@ -73,6 +73,7 @@ function listHtml() {
 
 function rowsHtml() {
   const list = filtered();
+  if (ros.classId !== 'all' && !ros.left) return feeTableHtml(list);
   if (!list.length) return '<p class="empty">해당하는 학생이 없어요.</p>';
   const yearAgo = addDays(todayKST(), -365);
   return list.map(s => {
@@ -91,6 +92,34 @@ function rowsHtml() {
         ${s.status === 'left' && s.left_on && s.left_on <= yearAgo ? '<p class="error">퇴원한 지 1년이 지났어요. 삭제를 검토해 주세요.</p>' : ''}
       </div>`;
   }).join('');
+}
+
+// 반을 고르면: 학생 이름 | 이번 회차 금액 | 납입 체크 — 이번 회차 = 그 반에서 가장 큰 회차
+function latestRound(classId) {
+  return ros.data.rounds.filter(r => String(r.class_id) === String(classId)).sort((a, b) => b.seq - a.seq)[0] || null;
+}
+function feeTableHtml(list) {
+  const cls = ros.data.classes.find(c => String(c.id) === String(ros.classId));
+  if (!cls) return '<p class="empty">반을 다시 골라 주세요.</p>';
+  const latest = latestRound(cls.id);
+  const rows = list.map(s => {
+    const mine = ros.data.charges.filter(c => c.student_id === s.id);
+    const cur = latest ? mine.find(c => c.round_id === latest.id) : null;
+    const older = mine.filter(c => c !== cur && isUnpaid(c)).length;
+    const state = !cur ? '' : cur.paid_on ? `납입 ${Number(cur.paid_on.slice(5, 7))}/${Number(cur.paid_on.slice(8, 10))}` : '<span class="unpaid">미납</span>';
+    return `<div class="fee-row" data-student="${s.id}">
+      <button class="ros-name" type="button" data-ros="open">${escapeHtml(s.name)}</button>
+      <span class="amt">${cur ? won(cur.amount) : ''}</span>
+      ${!cur ? '<span class="hint" style="margin:0">칸 없음</span>' : cur.amount === 0 ? '<span></span>' : `<label class="check"><input type="checkbox" data-paid="${cur.id}" ${cur.paid_on ? 'checked' : ''} /> ${state}</label>`}
+      ${older ? `<div class="older unpaid">지난 수업료 미납 ${older}건 (이름을 누르면 보여요)</div>` : ''}
+    </div>`;
+  }).join('');
+  return `<div class="card">
+    <div class="line" style="font-size:16px;font-weight:800">${latest ? `이번 수업료 · ${md(latest.created_at)}에 만든 회차` : '아직 이 반 수업료 칸이 없어요.'}</div>
+    ${rows || '<p class="empty">해당하는 학생이 없어요.</p>'}
+    <div class="actions"><button class="btn-ghost" type="button" data-ros="round-start">${latest ? '다음 회차 수업료 칸 만들기' : '수업료 칸 만들기'}</button></div>
+    <p class="hint">체크하면 오늘 날짜로 입금, 체크를 끄면 미납으로 돌아가요. 이름을 누르면 학생 정보와 지난 기록이 나와요.</p>
+  </div>`;
 }
 
 function studentFields(s, isNew = false) {
@@ -241,6 +270,18 @@ async function onClick(e, panel) {
       const { error } = await sb.from('students').delete().eq('id', ros.openId);
       if (error) { fail(error, '삭제하지 못했어요.'); return; }
       ros.openId = null; toast('완전히 삭제했어요'); rerender();
+    } else if (act === 'round-start') {
+      const cls = ros.data.classes.find(c => String(c.id) === String(ros.classId));
+      if (!cls) return;
+      const n = ros.data.students.filter(s => s.class_id === cls.id && s.status === 'active').length;
+      if (!n) { toast('이 반에 재원생이 없어요. 먼저 학생을 추가해 주세요.'); return; }
+      const latest = latestRound(cls.id);
+      if (!confirm(`${classLabel(cls)}
+${latest ? '다음' : '이번'} 회차 수업료 칸을 재원생 ${n}명에게 만들까요?
+모두 '미납'으로 시작하고, 입금하면 체크하시면 돼요.`)) return;
+      const { data, error } = await sb.rpc('start_fee_round', { p_class_id: cls.id });
+      if (error) { fail(error, '수업료 칸을 만들지 못했어요.'); return; }
+      toast(`${data?.charges ?? n}명에게 수업료 칸을 만들었어요`); rerender();
     } else if (act === 'charge-add') {
       const box = btn.closest('[data-newcharge]');
       const s = ros.data.students.find(x => x.id === ros.openId);
