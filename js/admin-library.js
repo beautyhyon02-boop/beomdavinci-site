@@ -54,16 +54,15 @@ export async function renderLibraryTab(panel) {
     <p class="hint">"홈페이지 차시 안내"는 이 과정을 쓰는 반 모두의 학부모님께 보여요. 미리 다 써 두어도 반 진도가 그 차시에 닿아야 보여요.</p>
     ${Array.from({ length: maxStep }, (_, i) => stepBoxHtml(i + 1, snippets.filter(s => s.step === i + 1), guides.find(g => g.step === i + 1))).join('')}` : ''}
 
-    <div class="toolbar"><h2>수강 안내문</h2></div>
-    <p class="hint">공지 끝에 넣거나 뺄 문구예요. "수업료 안내"에 체크된 문구는 반의 수업료 주기에 맞는 차시에 자동으로 체크돼요.</p>
-    <div class="list">${blk.data.map(blockHtml).join('')}</div>
-    <div class="card" style="margin-top:14px">
-      <h3 style="font-weight:800">새 수강 안내문</h3>
-      <div class="field"><label for="blk-new-title">제목</label><input id="blk-new-title" maxlength="40" placeholder="예: 보강 안내" /></div>
-      <div class="field"><label for="blk-new-body">문구</label><textarea id="blk-new-body" maxlength="1000" placeholder="▪️보강 안내: …"></textarea></div>
-      <label class="check"><input type="checkbox" id="blk-new-fee" /> 수업료 안내 (주기에 맞으면 자동 체크)</label>
-      <div class="actions"><button class="btn" type="button" data-lib="block-add">안내문 추가</button></div>
-    </div>`;
+    <div class="toolbar"><h2>수업료 공지 문구</h2></div>
+    <p class="hint">[공지 만들기]의 수업료 공지 칸에서 고르는 문구예요. 금액·계좌가 바뀌면 여기서 고쳐요. 여러 개 저장해 두고 반마다 고를 수 있어요.</p>
+    <div class="list">${blk.data.filter(b => b.is_fee).map(blockHtml).join('')}</div>
+    ${newBlockHtml(true)}
+
+    <div class="toolbar"><h2>그 밖의 안내문</h2></div>
+    <p class="hint">공지 끝에 넣거나 뺄 문구예요(보강·방학 안내 등).</p>
+    <div class="list">${blk.data.filter(b => !b.is_fee).map(blockHtml).join('')}</div>
+    ${newBlockHtml(false)}`;
 
   if (!bound.has(panel)) {
     bound.add(panel);
@@ -106,6 +105,17 @@ function stepBoxHtml(step, items, guide) {
   </details>`;
 }
 
+function newBlockHtml(fee) {
+  const k = fee ? 'fee' : 'etc';
+  return `
+    <div class="card" style="margin-top:14px">
+      <h3 style="font-weight:800">${fee ? '새 수업료 공지 문구' : '새 안내문'}</h3>
+      <div class="field"><label for="blk-new-title-${k}">제목</label><input id="blk-new-title-${k}" maxlength="40" placeholder="${fee ? '예: 수업료 안내' : '예: 보강 안내'}" /></div>
+      <div class="field"><label for="blk-new-body-${k}">문구</label><textarea id="blk-new-body-${k}" maxlength="1000" placeholder="${fee ? '▪️수업료 안내: …' : '▪️보강 안내: …'}"></textarea></div>
+      <div class="actions"><button class="btn" type="button" data-lib="block-add" data-fee="${fee ? '1' : '0'}">${fee ? '수업료 문구 추가' : '안내문 추가'}</button></div>
+    </div>`;
+}
+
 function blockHtml(b) {
   return `
   <div class="card" data-block="${b.id}">
@@ -114,7 +124,7 @@ function blockHtml(b) {
       <div class="field" style="margin-top:0"><label>순서 (작을수록 위)</label><input name="sort_order" inputmode="numeric" value="${b.sort_order}" /></div>
     </div>
     <div class="field"><label>문구</label><textarea name="body" maxlength="1000">${escapeHtml(b.body)}</textarea></div>
-    <label class="check"><input type="checkbox" name="is_fee" ${b.is_fee ? 'checked' : ''} /> 수업료 안내 (주기에 맞으면 자동 체크)</label>
+    <label class="check"><input type="checkbox" name="is_fee" ${b.is_fee ? 'checked' : ''} /> 수업료 공지 문구로 쓰기</label>
     <div class="actions">
       <button class="btn-ghost" type="button" data-lib="block-save">저장</button>
       <button class="btn-danger" type="button" data-lib="block-del">삭제</button>
@@ -184,10 +194,12 @@ async function runLibAction(btn, panel) {
     if (error) { fail(error, '삭제하지 못했어요.'); return; }
     toast('삭제했어요'); rerender();
   } else if (act === 'block-add') {
-    const title = document.getElementById('blk-new-title').value.trim();
-    const body = document.getElementById('blk-new-body').value.trim();
+    const isFee = btn.dataset.fee === '1';
+    const k = isFee ? 'fee' : 'etc';
+    const title = document.getElementById(`blk-new-title-${k}`).value.trim();
+    const body = document.getElementById(`blk-new-body-${k}`).value.trim();
     if (!title || !body) { toast('제목과 문구를 모두 써 주세요'); return; }
-    const { error } = await sb.from('notice_blocks').insert({ title, body, is_fee: document.getElementById('blk-new-fee').checked, sort_order: 100 });
+    const { error } = await sb.from('notice_blocks').insert({ title, body, is_fee: isFee, sort_order: 100 });
     if (error) { fail(error); return; }
     toast('안내문을 추가했어요'); rerender();
   } else if (act === 'block-save') {
