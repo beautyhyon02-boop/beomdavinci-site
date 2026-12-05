@@ -64,6 +64,12 @@
     .pv-stage { flex: 1; min-height: 0; display: flex; justify-content: center; padding: 0 14px 14px; }
     .pv-stage iframe { width: 100%; height: 100%; border: 1.5px solid var(--line); border-radius: 14px; background: #fff; }
     .pv-stage.phone iframe { max-width: 390px; }
+    .sched-line { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .sched-chip { font-size: 13px; font-weight: 700; padding: 4px 8px; border-radius: 999px; background: #fff; border: 1.5px solid var(--line); }
+    .sched-chip.cur { border-color: var(--primary); color: var(--primary-strong); }
+    .hint { font-size: 14px; color: var(--sub); font-weight: 600; margin-top: 8px; }
+    .due-bar h3 { font-weight: 800; margin-bottom: 6px; }
+    .due-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; border-top: 1.5px solid var(--line); }
     @media (max-width: 560px) { .pv-tools .tab { display: none; } .grid2, .grid3 { grid-template-columns: 1fr; } }
   </style>
 </head>

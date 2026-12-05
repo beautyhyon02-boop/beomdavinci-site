@@ -1,5 +1,6 @@
 import { sb, state, toast, fail, saveCourseGuide } from './admin-common.js';
-import { escapeHtml, resizeTotal, randomParentCode, MAX_STEPS, formatPhone, isBlankNote } from './logic.js';
+import { escapeHtml, resizeTotal, randomParentCode, MAX_STEPS, formatPhone, isBlankNote, dueLesson, todayKST, mdKo, weekdayKo, addDays } from './logic.js';
+import { loadSchedule, scheduleFor } from './admin-schedule.js';
 import { renderLibraryTab } from './admin-library.js';
 import { openPreview } from './admin-preview.js';
 import { renderComposeTab } from './admin-compose.js';
@@ -90,14 +91,15 @@ export function renderShell() {
 // ---------- 반 관리 ----------
 async function renderClassesTab(panel) {
   panel.innerHTML = '<p class="empty">불러오는 중…</p>';
-  const [cls, crs, con, gd] = await Promise.all([
+  const [cls, crs, con, gd, sd] = await Promise.all([
     sb.from('classes').select('*').order('sort_order').order('id'),
     sb.from('courses').select('*').order('name'),
     sb.from('photo_consents').select('*').order('created_at'),
-    sb.from('course_guides').select('*')
+    sb.from('course_guides').select('*'),
+    loadSchedule().then(v => ({ data: v, error: null }), error => ({ data: null, error }))
   ]);
-  if (cls.error || crs.error || con.error || gd.error) {
-    fail(cls.error || crs.error || con.error || gd.error, '반 목록을 불러오지 못했어요.');
+  if (cls.error || crs.error || con.error || gd.error || sd.error) {
+    fail(cls.error || crs.error || con.error || gd.error || sd.error, '반 목록을 불러오지 못했어요.');
     panel.innerHTML = '<p class="empty">반 목록을 불러오지 못했어요. 새로고침해 주세요.</p>';
     return;
   }
@@ -105,8 +107,10 @@ async function renderClassesTab(panel) {
   state.courses = crs.data;
   state.consents = con.data;
   state.guides = gd.data;
+  state.schedule = sd.data;
   panel.innerHTML = `
     <div class="toolbar"><h2>반 ${state.classes.length}개</h2><button class="btn" type="button" data-act="add">새 반 추가</button></div>
+    ${dueBarHtml()}
     <div class="list">${state.classes.map(classCardHtml).join('') || '<p class="empty">아직 반이 없어요. 새 반을 추가해 주세요.</p>'}</div>`;
   panel.addEventListener('click', onClassClick);
   panel.addEventListener('submit', onClassSubmit);
@@ -163,11 +167,16 @@ function classCardHtml(c) {
             </div>
           </div>
         </div>
-        ${field(c.id, 'fee_every', '수업료 안내 주기 (몇 차시마다, 비우면 없음)', c.fee_every ?? '', 'inputmode="numeric"')}
       </div>
       <div class="grid3">
+        ${field(c.id, 'start_date', '시작일 (첫 수업 날짜)', c.start_date ?? '', 'type="date"')}
+        ${field(c.id, 'fee_amount', '4번 수업료 (원, 비우면 미정)', c.fee_amount ?? '', 'inputmode="numeric"')}
+        ${field(c.id, 'notice_no', '지금 공지 번호 (#0~#4, 0은 아직 없음)', c.notice_no ?? 0, 'inputmode="numeric" maxlength="1"')}
+      </div>
+      <label class="check"><input type="checkbox" name="count_from_roster" ${c.count_from_roster ? 'checked' : ''} /> 현재 인원을 [원생 명단]에서 자동으로 세기</label>
+      <div class="grid3">
         ${field(c.id, 'capacity', '정원 (비우면 표시 안 함)', c.capacity ?? '', 'inputmode="numeric"')}
-        ${field(c.id, 'enrolled', '현재 인원', c.enrolled, 'inputmode="numeric"')}
+        ${field(c.id, 'enrolled', c.count_from_roster ? '현재 인원 (명단에서 자동)' : '현재 인원', c.enrolled, `inputmode="numeric"${c.count_from_roster ? ' readonly' : ''}`)}
         ${field(c.id, 'parent_code', '학부모 코드 (숫자 4자리)', c.parent_code, 'inputmode="numeric" maxlength="4"')}
       </div>
       <div class="grid2">
@@ -190,12 +199,49 @@ function classCardHtml(c) {
         <strong>전체 ${c.total_steps}차시</strong>
         <button class="round" type="button" data-act="total" data-delta="1" aria-label="전체 차시 하나 늘리기">+</button>
       </div>
+      ${scheduleLineHtml(c)}
       ${noteBoxHtml(c)}
     </div>
 
     ${consentBoxHtml(c)}
 
   </article>`;
+}
+
+function scheduleLineHtml(c) {
+  if (!c.start_date || !state.schedule) return '<p class="hint">시작일을 넣으면 차시별 날짜가 보여요. (반 정보 고치기)</p>';
+  const { lessons, breaks } = scheduleFor(c, state.schedule);
+  const today = todayKST();
+  const next = lessons.find(l => l.date >= today);
+  const soonBreaks = breaks.filter(b => b.date >= today && b.date <= addDays(today, 28));
+  return `<div class="sched-line">
+    ${lessons.map(l => `<span class="sched-chip ${l.step === c.current_step ? 'cur' : ''}">${l.step}차시 ${escapeHtml(l.date.slice(5).replace('-', '/'))}(${weekdayKo(l.date)})${l.extra ? ' 보강' : ''}</span>`).join('')}
+  </div>
+  <p class="hint">${next ? `다음 수업 ${mdKo(next.date)}(${weekdayKo(next.date)}) ${next.step}차시` : '남은 수업이 없어요'}${soonBreaks.map(b => ` · ${mdKo(b.date)} ${escapeHtml(b.reason)}`).join('')}</p>`;
+}
+
+function dueBarHtml() {
+  if (!state.schedule) return '';
+  const today = todayKST();
+  const rows = state.classes.map(c => ({ c, due: c.start_date ? dueLesson(scheduleFor(c, state.schedule).lessons, c.current_step, today) : null }))
+    .filter(x => x.due);
+  if (!rows.length) return '';
+  return `<div class="card due-bar"><h3>수업일이 된 반</h3>${rows.map(({ c, due }) => `
+    <div class="due-row" data-id="${c.id}">
+      <span><strong>${mdKo(due.date)}(${weekdayKo(due.date)})</strong> ${escapeHtml(c.day)} ${escapeHtml(c.time)} · ${escapeHtml(c.title)} · ${due.step}차시</span>
+      <span class="actions" style="margin-top:0">
+        <button class="btn" type="button" data-act="due-step" data-step="${due.step}">진도 ${due.step}로 넘기기</button>
+        <button class="btn-ghost" type="button" data-act="due-off" data-date="${due.date}">휴강으로 바꾸기</button>
+      </span>
+    </div>`).join('')}</div>`;
+}
+
+// 진도를 바꾼 뒤 [수업일이 된 반] 줄을 맞춘다 (state.classes는 replaceCard가 이미 바꿨다)
+function refreshDueBar() {
+  const bar = document.querySelector('.due-bar');
+  const html = dueBarHtml();
+  if (bar) { if (html) bar.outerHTML = html; else bar.remove(); }
+  else if (html) document.querySelector('#panel .toolbar')?.insertAdjacentHTML('afterend', html);
 }
 
 // 지금 진도 차시의 안내: 과정 안내(같은 과정 반 모두) 또는 이 반만의 안내
@@ -309,12 +355,16 @@ function readForm(form, id) {
     return /^\d+$/.test(s) && n >= min && n <= max ? { ok: true, value: n } : { ok: false };
   };
   const capacity = optionalInt('capacity', 0, 999);
-  const fee = optionalInt('fee_every', 1, MAX_STEPS);
+  const feeAmount = optionalInt('fee_amount', 0, 10000000);
+  const noticeStr = v('notice_no');
+  const start = v('start_date');
   const enrolledStr = v('enrolled');
   const sortStr = v('sort_order');
   const code = v('parent_code');
   if (!capacity.ok) return { error: '정원은 숫자로 쓰거나 비워 주세요.' };
-  if (!fee.ok) return { error: `수업료 안내 주기는 1~${MAX_STEPS} 사이 숫자로 쓰거나 비워 주세요.` };
+  if (!feeAmount.ok) return { error: '4번 수업료는 숫자로 쓰거나 비워 주세요.' };
+  if (!/^[0-4]$/.test(noticeStr)) return { error: '지금 공지 번호는 0~4 중 하나로 써 주세요.' };
+  if (start && !/^\d{4}-\d{2}-\d{2}$/.test(start)) return { error: '시작일을 날짜로 골라 주세요.' };
   if (!/^\d+$/.test(enrolledStr)) return { error: '현재 인원은 숫자로 써 주세요.' };
   if (!/^-?\d+$/.test(sortStr)) return { error: '보이는 순서는 숫자로 써 주세요.' };
   if (!/^\d{4}$/.test(code)) return { error: '학부모 코드는 숫자 4자리여야 해요.' };
@@ -322,15 +372,17 @@ function readForm(form, id) {
     return { error: '다른 반과 같은 학부모 코드예요. 다른 숫자로 바꿔 주세요.' };
   }
   const courseVal = form.elements.course_id.value;
-  return {
-    patch: {
+  const fromRoster = form.elements.count_from_roster.checked;
+  const patch = {
       day: v('day'), time: v('time'), type: v('type'), title: v('title'), subtitle: v('subtitle'),
       curriculum: form.elements.curriculum.value.split('\n').map(s => s.trim()).filter(Boolean),
       course_id: courseVal === '' ? null : Number(courseVal),
-      fee_every: fee.value, capacity: capacity.value, enrolled: Number(enrolledStr),
+      fee_amount: feeAmount.value, notice_no: Number(noticeStr), start_date: start || null, count_from_roster: fromRoster,
+      capacity: capacity.value, enrolled: Number(enrolledStr),
       parent_code: code, sort_order: Number(sortStr), is_visible: form.elements.is_visible.checked
-    }
   };
+  if (fromRoster) delete patch.enrolled; // 트리거가 명단에서 센다
+  return { patch };
 }
 
 // "+ 새 과정 추가"를 고르면 원래 고른 과정으로 되돌리고 이름 칸을 연다
@@ -375,7 +427,7 @@ async function addClass() {
   const minOrder = state.classes.length ? Math.min(...state.classes.map(c => c.sort_order)) : 1;
   const { data: created, error } = await sb.from('classes').insert({
     day: '요일', time: '시간', type: '탐구반', title: '새 반 제목', subtitle: '반 소개를 입력해 주세요.',
-    curriculum: [], total_steps: 9, current_step: 0, capacity: null, enrolled: 0, fee_every: 4,
+    curriculum: [], total_steps: 9, current_step: 0, capacity: null, enrolled: 0,
     is_visible: false, sort_order: minOrder - 1, parent_code: randomParentCode(used)
   }).select('id').single();
   if (error) { fail(error, '반을 추가하지 못했어요.'); return; }
@@ -393,7 +445,11 @@ async function deleteClass(c) {
     if (e2 || (removed?.length ?? 0) !== photos.length) { fail(e2 || new Error('removed ' + (removed?.length ?? 0) + '/' + photos.length), '사진을 모두 지우지 못해 삭제를 멈췄어요.'); return; }
   }
   const { error } = await sb.from('classes').delete().eq('id', c.id);
-  if (error) { fail(error, '삭제하지 못했어요.'); return; }
+  if (error) {
+    if (error.code === '23503') toast('수업료 기록이 있는 반은 지울 수 없어요. 숨기기(홈페이지에 보이기 끄기)를 써 주세요.');
+    else fail(error, '삭제하지 못했어요.');
+    return;
+  }
   toast('삭제했어요');
   renderShell();
 }
@@ -402,6 +458,17 @@ async function onClassClick(e) {
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
   const act = btn.dataset.act;
+  if (act === 'due-step' || act === 'due-off') {
+    const id = Number(btn.closest('[data-id]').dataset.id);
+    btn.disabled = true;
+    const res = act === 'due-step'
+      ? await sb.from('classes').update({ current_step: Number(btn.dataset.step) }).eq('id', id)
+      : await sb.from('class_days').insert({ class_id: id, date: btn.dataset.date, kind: 'off' });
+    if (res.error) { btn.disabled = false; fail(res.error); return; }
+    toast(act === 'due-step' ? '진도를 넘겼어요. 그 차시 안내가 학부모님께 보여요.' : '휴강으로 바꿨어요. 뒤 차시 날짜가 한 주씩 밀려요.');
+    renderShell();
+    return;
+  }
   if (act === 'add') {
     btn.disabled = true;
     try { await addClass(); } finally { btn.disabled = false; }
@@ -430,7 +497,7 @@ async function onClassClick(e) {
     replaceCard(c, { keepForm: false });
     document.querySelector(`.class-card[data-id="${c.id}"] [data-act=edit-toggle]`)?.focus();
   } else if (act === 'step') {
-    await updateClass(c.id, { current_step: Number(btn.dataset.step) }, '진도를 바꿨어요');
+    if (await updateClass(c.id, { current_step: Number(btn.dataset.step) }, '진도를 바꿨어요')) refreshDueBar();
   } else if (act === 'total') {
     const next = resizeTotal(c.current_step, c.total_steps, Number(btn.dataset.delta));
     if (next.total === c.total_steps) { toast(`전체 차시는 1~${MAX_STEPS} 사이예요`); return; }
