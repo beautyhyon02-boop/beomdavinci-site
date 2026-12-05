@@ -70,7 +70,7 @@
 - `notice_no` (1~4), `with_fee` (boolean). 기존 `step`은 책 진도 차시로 계속 쓴다.
 
 ### 4.4 `fee_rounds` (새 표) — 반의 수업료 회차
-- id, class_id(반 지우면 함께 지움), `seq`(이 수업료가 해당하는 회차 = 기록 당시 `cycle_no + 1`), sent_notice_id, created_at
+- id, class_id(반 지우면 함께 지움), `seq`(이 수업료가 해당하는 회차 = 공지 번호 #4에서는 `cycle_no + 1`, #1~#3에서는 `cycle_no`), sent_notice_id, created_at
 - `unique (class_id, seq)` → 같은 회차 수업료 공지를 여러 번 보내도 회차는 하나.
 
 ### 4.5 `fee_charges` (새 표) — 학생별 수업료 칸
@@ -85,7 +85,7 @@
 - **`record_notice(p_class_id, p_book_step, p_notice_no, p_body, p_with_fee, p_resend)`** — 한 번에(트랜잭션) 처리한다.
   1. `sent_notices`에 남긴다(홈페이지에는 저장하지 않는다. 과정 안내가 아직 없으면 "이번 시간" 글을 과정 안내로 저장 — 0007과 같음).
   2. `p_resend`가 아니면 반의 `notice_no`를 `p_notice_no`로 바꾸고, `p_notice_no = 1`이면 `cycle_no`를 1 올린다.
-  3. `p_with_fee`면 `fee_rounds (class_id, seq = cycle_no + 1)`를 만들거나 이미 있는 것을 쓰고, 그 반 재원생마다 `fee_charges`(lessons 4, amount = `fee_override` 또는 반 `fee_amount`)를 없을 때만 만든다.
+  3. `p_with_fee`면 `fee_rounds (class_id, seq)`를(seq는 공지 번호가 #4이면 `cycle_no + 1` = 다음 4번 선불, #1~#3이면 `cycle_no` = 이번 회차 독촉) 만들거나 이미 있는 것을 쓰고, 그 반 재원생마다 `fee_charges`(lessons 4, amount = `fee_override` 또는 반 `fee_amount`)를 없을 때만 만든다.
   4. 만든 칸 수를 돌려준다(화면에 "수업료 칸 N개를 만들었어요").
 - **`cancel_fee_round(p_round_id)`** — 그 회차에 입금 처리된 칸이 하나도 없을 때만 회차와 칸을 지운다. 있으면 거절.
 - **인원 자동 계산** — `students`가 바뀔 때(넣기·반 옮기기·퇴원·재원·삭제) 트리거가 `count_from_roster`인 반의 `enrolled`를 재원생 수로 맞춘다. 스위치를 켤 때도 한 번 맞춘다.
