@@ -169,6 +169,25 @@ export function mdKo(iso) {
   return `${Number(iso.slice(5, 7))}월 ${Number(iso.slice(8, 10))}일`;
 }
 
+// 기간 휴강: from~to 안에서 휴강으로 넣을 날짜. classStart 가 있으면 그 반 요일(시작일부터)만, existing 날짜는 건너뜀
+export const MAX_RANGE_DAYS = 62;
+export function rangeOffPlan({ from, to, classStart = null, existing = [] }) {
+  const ok = d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && isRealDate(d);
+  if (!ok(from) || !ok(to)) return { error: '시작 날짜와 끝 날짜를 골라 주세요.' };
+  if (from > to) return { error: '끝 날짜가 시작 날짜보다 앞이에요.' };
+  if (addDays(from, MAX_RANGE_DAYS - 1) < to) return { error: `한 번에 ${MAX_RANGE_DAYS}일까지만 정할 수 있어요.` };
+  const have = new Set(existing);
+  const wd = classStart ? new Date(`${classStart}T12:00:00Z`).getUTCDay() : null;
+  const dates = [];
+  let skipped = 0;
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    if (classStart && (d < classStart || new Date(`${d}T12:00:00Z`).getUTCDay() !== wd)) continue;
+    if (have.has(d)) skipped++;
+    else dates.push(d);
+  }
+  return { dates, skipped };
+}
+
 // 시작일부터 7일씩: 휴강일·공휴일(수업함으로 바꾼 날 제외)은 쉬는 주, 보강일은 날짜순으로 끼워 차시를 쓴다
 export function lessonSchedule({ startDate, totalSteps, holidays = {}, offs = [], extras = [], ons = [] }) {
   const lessons = [];

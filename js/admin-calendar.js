@@ -1,8 +1,8 @@
 import { sb, toast, fail } from './admin-common.js';
-import { escapeHtml, todayKST, addDays, weekdayKo, mdKo, monthsNeedingBreak } from './logic.js';
+import { escapeHtml, todayKST, addDays, weekdayKo, mdKo, monthsNeedingBreak, rangeOffPlan, MAX_RANGE_DAYS } from './logic.js';
 import { loadSchedule, scheduleFor } from './admin-schedule.js';
 
-const cal = { month: null, sel: null };
+const cal = { month: null, sel: null, classes: [], sd: null };
 const bound = new WeakSet();
 const short = c => `${c.day.slice(0, 1)} ${c.title.slice(0, 10)}`;
 
@@ -15,6 +15,7 @@ export async function renderCalendarTab(panel) {
   const today = todayKST();
   if (!cal.month) cal.month = today.slice(0, 7);
   const classes = cl.data.filter(c => c.start_date);
+  cal.classes = classes; cal.sd = sd;
   const per = classes.map(c => ({ c, ...scheduleFor(c, sd) }));
   const ev = {};
   const push = (d, o) => { (ev[d] ??= []).push(o); };
@@ -42,12 +43,30 @@ export async function renderCalendarTab(panel) {
       <button class="btn-ghost" type="button" data-cal="next" aria-label="다음 달">다음 ›</button>
     </div>
     <div class="cal-grid">${['일', '월', '화', '수', '목', '금', '토'].map(w => `<div class="cal-w">${w}</div>`).join('')}${cellsHtml(ev, sd, today)}</div>
-    ${cal.sel ? dayPanelHtml(cal.sel, per, sd, cl.data) : '<p class="hint">날짜를 누르면 휴강·보강·공휴일을 고칠 수 있어요.</p>'}`;
+    ${cal.sel ? dayPanelHtml(cal.sel, per, sd, cl.data) : '<p class="hint">날짜를 누르면 휴강·보강·공휴일을 고칠 수 있어요.</p>'}
+    ${rangeCardHtml(classes, today)}`;
 
   if (!bound.has(panel)) {
     bound.add(panel);
     panel.addEventListener('click', e => onClick(e, panel));
   }
+}
+
+function rangeCardHtml(classes, today) {
+  const opts = classes.map(c => `<option value="${c.id}">${escapeHtml(c.day)} ${escapeHtml(c.time)} · ${escapeHtml(c.title)}만</option>`).join('');
+  const from = cal.sel || today;
+  return `
+    <div class="card cal-panel">
+      <h3>여러 날 한 번에 휴강</h3>
+      <p class="hint">방학처럼 며칠을 이어서 쉴 때 써요. 시작 날짜와 끝 날짜를 고르고 누르면, 그 사이 날짜가 모두 휴강이 돼요. (한 번에 ${MAX_RANGE_DAYS}일까지)</p>
+      <div class="grid2">
+        <div class="field"><label for="cal-range-from">시작 날짜</label><input id="cal-range-from" type="date" value="${from}" /></div>
+        <div class="field"><label for="cal-range-to">끝 날짜</label><input id="cal-range-to" type="date" value="${from}" /></div>
+      </div>
+      <div class="field"><label for="cal-range-who">어느 반</label><select id="cal-range-who"><option value="all">모든 반</option>${opts}</select></div>
+      <div class="actions"><button class="btn" type="button" data-cal="range-off">이 기간 휴강으로 정하기</button></div>
+      <p class="hint">잘못 넣었으면 달력에서 날짜를 눌러 하루씩 되돌릴 수 있어요.</p>
+    </div>`;
 }
 
 function cellsHtml(ev, sd, today) {
@@ -111,6 +130,7 @@ async function onClick(e, panel) {
     cal.sel = null; rerender(); return;
   }
   if (act === 'day') { cal.sel = btn.dataset.date === cal.sel ? null : btn.dataset.date; rerender(); return; }
+  if (act === 'range-off') { await rangeOff(btn, rerender); return; }
   btn.disabled = true;
   const date = cal.sel;
   const classId = btn.dataset.class ? Number(btn.dataset.class) : null;
@@ -132,5 +152,36 @@ async function onClick(e, panel) {
   else if (act === 'no-break') { res = await sb.from('break_checks').insert({ month: btn.dataset.month }); msg = '알겠어요. 이번 달은 휴강 없이 계산해요.'; }
   if (res?.error) { btn.disabled = false; fail(res.error); return; }
   toast(msg);
+  rerender();
+}
+
+async function rangeOff(btn, rerender) {
+  const from = document.getElementById('cal-range-from').value;
+  const to = document.getElementById('cal-range-to').value;
+  const who = document.getElementById('cal-range-who').value;
+  const c = who === 'all' ? null : cal.classes.find(x => String(x.id) === who);
+  if (who !== 'all' && !c) { toast('반을 다시 골라 주세요.'); return; }
+  const days = cal.sd?.days || [];
+  const existing = days.filter(d => d.class_id === null || (c && d.class_id === c.id)).map(d => d.date);
+  const plan = rangeOffPlan({ from, to, classStart: c?.start_date ?? null, existing });
+  if (plan.error) { toast(plan.error); return; }
+  const target = c ? `${c.day} ${c.time} · ${c.title}` : '모든 반';
+  const range = `${mdKo(from)}(${weekdayKo(from)}) ~ ${mdKo(to)}(${weekdayKo(to)})`;
+  if (!plan.dates.length) {
+    toast(plan.skipped ? '이 기간은 이미 모두 휴강(또는 따로 정한 날)이에요.' : '이 기간에는 그 반 수업 날짜가 없어요.');
+    return;
+  }
+  const list = plan.dates.map(d => `${mdKo(d)}(${weekdayKo(d)})`).join(', ');
+  const note = plan.skipped ? `
+(이미 정해 둔 ${plan.skipped}일은 그대로 둬요.)` : '';
+  if (!confirm(`${range}
+${target} 휴강으로 정할까요?
+
+휴강으로 넣는 날 ${plan.dates.length}일: ${list}${note}`)) return;
+  btn.disabled = true;
+  const res = await sb.from('class_days').insert(plan.dates.map(date => ({ class_id: c ? c.id : null, date, kind: 'off' })));
+  if (res.error) { btn.disabled = false; fail(res.error, '휴강을 넣지 못했어요. 새로고침한 뒤 다시 해 주세요.'); return; }
+  toast(`${plan.dates.length}일을 휴강으로 정했어요. 뒤 차시 날짜를 다시 계산했어요.`);
+  cal.month = from.slice(0, 7); cal.sel = null;
   rerender();
 }

@@ -220,3 +220,21 @@ test('보완: validateStudent 기본값·실제 날짜, firstCharge 숫자 아�
   assert.deepEqual(r.lessons.map(l => [l.date, !!l.extra]), [['2026-12-05', false], ['2026-12-12', true], ['2026-12-19', false]]);
   assert.deepEqual(r.breaks, []);
 });
+
+test('rangeOffPlan: 기간 휴강 날짜 고르기', async () => {
+  const { rangeOffPlan } = await import('../js/logic.js');
+  // 모든 반: 기간 안 모든 날, 이미 모든 반 휴강인 날은 건너뜀
+  const all = rangeOffPlan({ from: '2026-12-25', to: '2027-01-01', existing: ['2026-12-27'] });
+  assert.deepEqual(all.dates, ['2026-12-25', '2026-12-26', '2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01']);
+  assert.equal(all.skipped, 1);
+  // 한 반: 시작일과 같은 요일만, 시작일 전은 뺌, 이미 줄이 있는 날은 건너뜀
+  const one = rangeOffPlan({ from: '2026-12-01', to: '2027-01-02', classStart: '2026-12-12', existing: ['2026-12-19'] });
+  assert.deepEqual(one.dates, ['2026-12-12', '2026-12-26', '2027-01-02']);
+  assert.equal(one.skipped, 1);
+  // 잘못된 입력
+  assert.ok(rangeOffPlan({ from: '', to: '2026-12-31' }).error);
+  assert.ok(rangeOffPlan({ from: '2026-12-31', to: '2026-12-25' }).error);
+  assert.ok(rangeOffPlan({ from: '2026-02-30', to: '2026-03-02' }).error);
+  assert.ok(rangeOffPlan({ from: '2026-01-01', to: '2026-03-05' }).error); // 62일 넘음
+  assert.equal(rangeOffPlan({ from: '2026-12-26', to: '2026-12-26' }).dates.length, 1);
+});
