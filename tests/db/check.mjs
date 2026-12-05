@@ -157,11 +157,22 @@ check('0010: start_fee_round — 공지 없이 회차, 다음 회차는 +1, 퇴�
   assert.equal(r.seq, 1); assert.equal(r.charges, 2);
   r = await start();
   assert.equal(r.seq, 2); assert.equal(r.charges, 2);
-  // 공지로 같은 회차가 오면 새 칸 없음: #1(cycle 1) → #4 수업료 → seq 2 는 이미 있음
+  r = await start();
+  assert.equal(r.seq, 3);
+  assert.equal((await q(`select cycle_no from public.classes where id = $1`, [cls]))[0].cycle_no, 2); // 공지 셈도 따라옴
+  // 버튼만 쓰다가 공지를 시작: #1 → cycle 3, #4 수업료 → 새 회차 4 에 칸이 생김(지난 회차로 되돌아가지 않음)
   await q(`select public.record_notice($1, 1, 1, 'x', false, false)`, [cls]);
   const rn = (await q(`select public.record_notice($1, 1, 4, 'x', true, false) r`, [cls]))[0].r;
-  assert.equal(rn.charges, 0);
-  assert.deepEqual((await q(`select amount from public.fee_charges where student_id = $1 order by seq`, [b])).map(x => x.amount), [0, 0]);
+  assert.equal(rn.charges, 2);
+  assert.deepEqual((await q(`select seq from public.fee_charges where student_id = $1 order by seq`, [b])).map(x => x.seq), [1, 2, 3, 4]);
+  // 첫 수업료만 있는 반(공지·회차 없음): 버튼은 첫 수업료 회차(1)를 건너 2로, 빈 회차는 안 만듦
+  const [{ id: c2 }] = await q(`insert into public.classes (day, title, parent_code, fee_amount) values ('목','첫반','0011',100) returning id`);
+  const [{ id: j }] = await q(`insert into public.students (name, class_id) values ('학생H', $1) returning id`, [c2]);
+  await q(`insert into public.fee_charges (student_id, class_id, lessons, amount, seq) values ($1, $2, 2, 50, 1)`, [j, c2]);
+  assert.equal((await q(`select public.start_fee_round($1) r`, [c2]))[0].r.seq, 2);
+  await q(`update public.students set status = 'left' where id = $1`, [j]);
+  await assert.rejects(q(`select public.start_fee_round($1)`, [c2]), /nothing to bill/);
+  assert.equal((await q(`select count(*)::int n from public.fee_rounds where class_id = $1`, [c2]))[0].n, 1);
   await db.exec(`set test.uid = ''`);
   await assert.rejects(q(`select public.start_fee_round($1)`, [cls]), /not admin/);
   await db.exec(`set test.uid = '${ADMIN}'`);

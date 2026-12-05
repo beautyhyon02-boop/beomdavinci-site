@@ -1,7 +1,9 @@
 -- 반별 수업료 체크표(공지 없이 회차 만들기) · 학부모 "수업료 미납 중" 확인 (대표 2026-12-06)
 
 -- 공지 없이 다음 수업료 회차를 만든다: 그 반 재원생 모두에게 미납 칸 하나씩.
--- 회차 번호는 공지 기준 회차(#4 또는 공지 없음 → cycle_no+1, #1~#3 → cycle_no)와 지금까지 가장 큰 회차+1 중 큰 쪽.
+-- 회차 번호는 공지 기준 회차(#4 또는 공지 없음 → cycle_no+1, #1~#3 → cycle_no)와
+-- 지금까지 가장 큰 회차(회차 줄·첫 수업료 칸 모두)+1 중 큰 쪽.
+-- 공지 쪽 회차 셈(cycle_no)도 같이 따라오게 해서, 뒤에 #4 수업료 공지를 보내도 지난 회차로 되돌아가지 않는다.
 create or replace function public.start_fee_round(p_class_id bigint)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
@@ -14,7 +16,9 @@ begin
   if not public.is_admin() then raise exception 'not admin'; end if;
   select * into c from public.classes where id = p_class_id for update;
   if not found then raise exception 'no class'; end if;
-  select max(seq) into v_max from public.fee_rounds where class_id = p_class_id;
+  select max(x) into v_max from (
+    select max(seq) x from public.fee_rounds where class_id = p_class_id
+    union all select max(seq) from public.fee_charges where class_id = p_class_id) m;
   v_seq := greatest(c.cycle_no + case when c.notice_no in (0, 4) then 1 else 0 end, coalesce(v_max + 1, 0));
   insert into public.fee_rounds (class_id, seq) values (p_class_id, v_seq) returning id into v_round;
   insert into public.fee_charges (student_id, class_id, round_id, lessons, amount, seq)
@@ -24,6 +28,8 @@ begin
        and not exists (select 1 from public.fee_charges f
                         where f.student_id = s.id and f.class_id = p_class_id and f.seq = v_seq);
   get diagnostics v_made = row_count;
+  if v_made = 0 then raise exception 'nothing to bill'; end if; -- 빈 회차는 만들지 않음(전체 되돌림)
+  update public.classes set cycle_no = greatest(cycle_no, v_seq - 1) where id = p_class_id;
   return jsonb_build_object('round_id', v_round, 'seq', v_seq, 'charges', v_made);
 end;
 $$;
