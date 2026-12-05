@@ -84,10 +84,11 @@
     .cal-h { font-size: 11px; font-weight: 800; word-break: keep-all; }
     .cal-e { font-size: 11px; font-weight: 700; line-height: 1.25; border-radius: 6px; padding: 1px 4px; background: var(--primary-faint); word-break: keep-all; overflow-wrap: anywhere; }
     .cal-e.off { background: #eee; color: var(--sub); text-decoration: line-through; }
+    .cal-e .short { display: none; }
     .cal-e.extra { background: var(--primary-soft); }
     .cal-panel { margin-top: 14px; } .cal-panel h3 { font-weight: 800; margin-bottom: 6px; }
     .notice-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
-    @media (max-width: 560px) { .cal-cell { min-height: 64px; } .cal-e { font-size: 10px; } }
+    @media (max-width: 560px) { .cal-cell { min-height: 64px; } .cal-e { font-size: 11px; text-align: center; } .cal-e .full { display: none; } .cal-e .short { display: inline; } .cal-h { font-size: 10px; } }
     @media (max-width: 560px) { .pv-tools .tab { display: none; } .grid2, .grid3 { grid-template-columns: 1fr; } }
   </style>
 </head>

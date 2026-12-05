@@ -19,8 +19,8 @@ export async function renderCalendarTab(panel) {
   const ev = {};
   const push = (d, o) => { (ev[d] ??= []).push(o); };
   per.forEach(({ c, lessons, breaks }) => {
-    lessons.forEach(l => push(l.date, { c, kind: l.extra ? 'extra' : 'lesson', text: `${short(c)} ${l.step}차시${l.extra ? ' 보강' : ''}` }));
-    breaks.forEach(b => push(b.date, { c, kind: 'off', text: `${short(c)} 휴강` }));
+    lessons.forEach(l => push(l.date, { c, kind: l.extra ? 'extra' : 'lesson', text: `${short(c)} ${l.step}차시${l.extra ? ' 보강' : ''}`, mini: `${c.day.slice(0, 1)}${l.step}${l.extra ? '보' : ''}` }));
+    breaks.forEach(b => push(b.date, { c, kind: 'off', text: `${short(c)} 휴강`, mini: `${c.day.slice(0, 1)} 휴` }));
   });
 
   const need = monthsNeedingBreak({
@@ -33,7 +33,7 @@ export async function renderCalendarTab(panel) {
 
   panel.innerHTML = `
     ${need.map(m => `<div class="card notice-row"><span><strong>${Number(m.slice(5))}월</strong> 휴강일을 정해 주세요. 날짜를 누르고 [이 반만 휴강] 또는 [모든 반 휴강]을 고르면 돼요.</span>
-      <button class="btn-ghost" type="button" data-cal="no-break" data-month="${m}">이번 달은 휴강 없음</button></div>`).join('')}
+      <button class="btn-ghost" type="button" data-cal="no-break" data-month="${m}">이 달은 휴강 없음</button></div>`).join('')}
     ${needHolidays ? `<div class="card notice-row"><span>${nextYear}년 공휴일이 아직 없어요. 날짜를 눌러 [쉬는 날(공휴일)로 정하기]로 넣거나, 개발 담당에게 공휴일 목록 추가를 부탁해 주세요.</span></div>` : ''}
     ${classes.length < cl.data.length ? `<p class="hint">시작일이 없는 반 ${cl.data.length - classes.length}개는 달력에 나오지 않아요. [반 관리] → 반 정보 고치기에서 시작일을 넣어 주세요.</p>` : ''}
     <div class="toolbar">
@@ -60,7 +60,7 @@ function cellsHtml(ev, sd, today) {
     const items = ev[d] || [];
     html += `<button type="button" class="cal-cell ${d === today ? 'today' : ''} ${d === cal.sel ? 'sel' : ''} ${hol ? 'hol' : ''}" data-cal="day" data-date="${d}">
       <span class="cal-d">${Number(d.slice(8))}</span>${hol ? `<span class="cal-h">${escapeHtml(hol)}</span>` : ''}
-      ${items.map(x => `<span class="cal-e ${x.kind}">${escapeHtml(x.text)}</span>`).join('')}</button>`;
+      ${items.map(x => `<span class="cal-e ${x.kind}"><span class="full">${escapeHtml(x.text)}</span><span class="short">${escapeHtml(x.mini)}</span></span>`).join('')}</button>`;
   }
   return html;
 }
@@ -71,6 +71,7 @@ function dayPanelHtml(date, per, sd, allClasses) {
   const wd = new Date(`${date}T12:00:00Z`).getUTCDay();
   const rows = per.filter(p => p.lessons.some(l => l.date === date) || p.breaks.some(b => b.date === date)
     || (p.c.start_date <= date && new Date(`${p.c.start_date}T12:00:00Z`).getUTCDay() === wd));
+  const extraOpts = allClasses.filter(c => c.start_date && c.start_date <= date).map(c => `<option value="${c.id}">${escapeHtml(c.day)} ${escapeHtml(c.time)} · ${escapeHtml(c.title)}</option>`).join('');
   const rowHtml = ({ c, lessons, breaks }) => {
     const l = lessons.find(x => x.date === date);
     const b = breaks.find(x => x.date === date);
@@ -94,8 +95,8 @@ function dayPanelHtml(date, per, sd, allClasses) {
       </div>
       ${hol ? '' : `<div class="grid2"><div class="field"><label for="cal-hol-name">쉬는 날 이름</label><input id="cal-hol-name" maxlength="30" placeholder="예: 임시공휴일" /></div>
         <div class="actions" style="align-items:end"><button class="btn-ghost" type="button" data-cal="hol-add">쉬는 날(공휴일)로 정하기</button></div></div>`}
-      <div class="grid2"><div class="field"><label for="cal-extra">보강 추가할 반</label><select id="cal-extra">${allClasses.filter(c => c.start_date).map(c => `<option value="${c.id}">${escapeHtml(c.day)} ${escapeHtml(c.time)} · ${escapeHtml(c.title)}</option>`).join('')}</select></div>
-        <div class="actions" style="align-items:end"><button class="btn-ghost" type="button" data-cal="extra">이 날 보강 추가</button></div></div>
+      ${extraOpts ? `<div class="grid2"><div class="field"><label for="cal-extra">보강 추가할 반</label><select id="cal-extra">${extraOpts}</select></div>
+        <div class="actions" style="align-items:end"><button class="btn-ghost" type="button" data-cal="extra">이 날 보강 추가</button></div></div>` : ''}
     </div>`;
 }
 
