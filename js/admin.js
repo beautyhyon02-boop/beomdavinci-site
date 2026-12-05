@@ -585,7 +585,7 @@ async function renderConsultTab(panel) {
           <div class="name">${escapeHtml(r.student_name)} <span class="line">· ${escapeHtml(r.school)} ${escapeHtml(r.grade)}</span></div>
           <div class="line">어머니 <a href="tel:${escapeHtml(r.mother_phone)}">${escapeHtml(formatPhone(r.mother_phone))}</a></div>
           <div class="line">신청 ${new Date(r.created_at).toLocaleString('ko-KR')}${r.contacted_at ? ` · 연락 완료 ${new Date(r.contacted_at).toLocaleString('ko-KR')}` : ''}</div>
-          <div class="actions"><button class="btn-danger" type="button" data-consult-delete>삭제</button></div>
+          <div class="actions"><button class="btn-ghost" type="button" data-consult-roster>명단에 넣기</button><button class="btn-danger" type="button" data-consult-delete>삭제</button></div>
         </div>
       </div>`).join('') || '<p class="empty">아직 상담 신청이 없어요.</p>'}</div>`;
 
@@ -602,6 +602,14 @@ async function renderConsultTab(panel) {
     renderShell();
   });
   panel.addEventListener('click', async e => {
+    const toRoster = e.target.closest('[data-consult-roster]');
+    if (toRoster) {
+      const r = data.find(x => x.id === Number(toRoster.closest('[data-consult]').dataset.consult));
+      state.rosterPrefill = { name: r.student_name, school: r.school, grade: r.grade, mother_phone: r.mother_phone };
+      state.tab = 'roster';
+      renderShell();
+      return;
+    }
     const btn = e.target.closest('[data-consult-delete]');
     if (!btn) return;
     if (!confirm('이 상담 신청을 삭제할까요? 되돌릴 수 없어요.')) return;
