@@ -105,6 +105,26 @@ check('0008: 수업료 회차가 있는 반은 지울 수 없음, 없는 반은 
   assert.equal((await q(`select count(*)::int n from public.classes where id = $1`, [c2]))[0].n, 0);
 });
 
+check('0009: 표·권한·공개 함수', async () => {
+  const [{ id: cls }] = await q(`insert into public.classes (day, title, parent_code, start_date) values ('토','날짜반','0004','2026-12-05') returning id`);
+  await q(`insert into public.classes (day, title, parent_code, start_date, is_visible) values ('일','숨긴반','0005','2026-12-06', false)`);
+  await q(`insert into public.class_days (class_id, date, kind) values ($1, '2026-12-12', 'off'), ($1, '2026-12-08', 'extra')`, [cls]);
+  await q(`insert into public.class_days (class_id, date, kind) values (null, '2026-12-19', 'off')`);
+  await assert.rejects(q(`insert into public.class_days (class_id, date, kind) values (null, '2026-12-19', 'off')`)); // 모든 반 휴강은 하루 하나
+  await assert.rejects(q(`insert into public.class_days (class_id, date, kind) values (null, '2026-12-20', 'extra')`)); // 모든 반 보강은 없음
+  await q(`insert into public.break_checks (month) values ('2027-02')`);
+  const pub = (await q(`select public.list_public_schedule() r`))[0].r;
+  const mine = pub.classes.find(c => Number(c.id) === Number(cls));
+  assert.equal(mine.start_date, '2026-12-05');
+  assert.deepEqual(mine.days.map(d => `${d.date}:${d.kind}`).sort(), ['2026-12-08:extra', '2026-12-12:off', '2026-12-19:off']);
+  assert.ok(!pub.classes.some(c => c.start_date === '2026-12-06'));
+  assert.equal(pub.holidays['2026-12-25'], '성탄절');
+  const grants = await q(`select table_name from information_schema.role_table_grants where grantee = 'anon' and table_name in ('holidays','class_days','break_checks')`);
+  assert.deepEqual(grants, []);
+  const fn = await q(`select has_function_privilege('anon', 'public.list_public_schedule()', 'execute') ok`);
+  assert.equal(fn[0].ok, true);
+});
+
 let failed = 0;
 for (const [name, fn] of checks) {
   try { await fn(); console.log('ok  ', name); } catch (e) { failed++; console.log('FAIL', name, '\n     ', e.message); }
