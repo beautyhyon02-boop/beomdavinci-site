@@ -6,11 +6,12 @@ import { openPreview } from './admin-preview.js';
 import { renderComposeTab, resetComposeOnEnter } from './admin-compose.js';
 import { renderCalendarTab } from './admin-calendar.js';
 import { renderRosterTab } from './admin-roster.js';
+import { renderAlbumTab } from './admin-album.js';
 
 const app = document.getElementById('app');
 let newConsultCount = 0;
 const NEW_COURSE = '__new';
-const TABS = [['classes', '반 관리'], ['calendar', '달력'], ['roster', '원생 명단'], ['compose', '공지 만들기'], ['library', '공지 저장소'], ['consults', '상담 신청']];
+const TABS = [['classes', '반 관리'], ['calendar', '달력'], ['roster', '원생 명단'], ['compose', '공지 만들기'], ['album', '사진 앨범'], ['library', '공지 저장소'], ['consults', '상담 신청']];
 
 // ---------- 로그인 ----------
 function renderLogin(message = '') {
@@ -88,7 +89,7 @@ export function renderShell() {
   document.getElementById('logoutBtn').addEventListener('click', async () => { await sb.auth.signOut(); renderLogin(); });
   app.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.tab; renderShell(); }));
   const panel = document.getElementById('panel');
-  const render = { classes: renderClassesTab, calendar: renderCalendarTab, roster: renderRosterTab, compose: renderComposeTab, library: renderLibraryTab, consults: renderConsultTab }[state.tab];
+  const render = { classes: renderClassesTab, calendar: renderCalendarTab, roster: renderRosterTab, compose: renderComposeTab, album: renderAlbumTab, library: renderLibraryTab, consults: renderConsultTab }[state.tab];
   render(panel);
 }
 

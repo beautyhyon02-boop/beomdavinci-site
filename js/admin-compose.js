@@ -287,7 +287,7 @@ async function runComposeAction(btn, panel) {
   }
 }
 
-async function shrink(file) {
+export async function shrink(file) {
   const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
   const { w, h } = fitSize(bitmap.width, bitmap.height, 1600);
   const canvas = document.createElement('canvas');

@@ -94,6 +94,7 @@ function renderCourses() {
         <div class="dots-grid" role="group" aria-label="${escapeHtml(item.title)} 차시별 안내 버튼">${renderDots(item, sched)}</div>
         <div class="step-chip">현재 진행: ${item.current_step > 0 ? `${item.current_step}차시` : '개강 전'}</div>
         ${sched ? scheduleNoteHtml(item, sched) : ''}
+        <div style="margin-top:12px"><button class="btn-ghost" type="button" data-album="${item.id}">📷 수업 앨범</button></div>
         <p class="guide-note">현재 진행 차시는 누구나 볼 수 있고, 차시별 안내와 수업 사진은 해당 반 학부모만 4자리 코드를 입력한 뒤 볼 수 있습니다.</p>
       </article>`;
   }).join('');
@@ -135,7 +136,7 @@ async function requestGuide(classId, step) {
   if (saved) {
     try {
       const res = await fetchGuide(classId, saved.code, saved.name, saved.phone4 || '');
-      if (res.status === 'ok') { if (res.fee === 'nomatch') savePhone4(classId, ''); openDotInfo(classId, step, res); return; }
+      if (res.status === 'ok') { if (res.fee === 'nomatch') savePhone4(classId, ''); showGuide(classId, step, res); return; }
       if (res.status === 'wrong' || res.status === 'consent_required') {
         const access = readAccess();
         delete access[classId];
@@ -151,7 +152,7 @@ function openParentCodePrompt(classId, step) {
   const item = classes.find(c => c.id === classId);
   openModal(`
     <h2 id="modalTitle" class="modal-title">학부모 전용 차시 안내</h2>
-    <p id="modalSub" class="modal-sub">${escapeHtml(item.title)} · ${step}차시 안내와 수업 사진은 해당 반 학부모만 볼 수 있습니다. 학원에서 받은 4자리 숫자 코드와 학생 이름을 입력하고 아래 내용에 동의해 주세요. 이 휴대폰에서는 처음 한 번만 입력합니다.</p>
+    <p id="modalSub" class="modal-sub">${escapeHtml(item.title)} · ${step === ALBUM ? '수업 앨범과 차시 안내는' : `${step}차시 안내와 수업 사진은`} 해당 반 학부모만 볼 수 있습니다. 학원에서 받은 4자리 숫자 코드와 학생 이름을 입력하고 아래 내용에 동의해 주세요. 이 휴대폰에서는 처음 한 번만 입력합니다.</p>
     <div class="field">
       <label for="parentCodeInput">4자리 열람 코드</label>
       <input id="parentCodeInput" inputmode="numeric" maxlength="4" placeholder="숫자 4자리" autocomplete="off" />
@@ -213,13 +214,43 @@ async function submitParentCode() {
     access[target.classId] = { code, name, version: CONSENT_VERSION, ...(phone4 && res.fee !== 'nomatch' ? { phone4 } : {}) };
     writeAccess(access);
     pending = null;
-    openDotInfo(target.classId, target.step, res);
+    showGuide(target.classId, target.step, res);
   } catch (e) {
     console.error(e);
     show('잠시 후 다시 시도해 주세요.');
   } finally {
     if (document.getElementById('parentCodeSubmit')) button.disabled = false;
   }
+}
+
+// 차시 동그라미 대신 [수업 앨범]을 눌렀을 때의 표시
+const ALBUM = 'album';
+function showGuide(classId, step, guide) {
+  if (step === ALBUM) openAlbum(classId, guide); else openDotInfo(classId, step, guide);
+}
+
+// 사진이 있는 수업 날짜만, 최근 수업부터
+function openAlbum(classId, guide) {
+  const item = classes.find(c => c.id === classId);
+  const lessons = lessonsOf(item)?.lessons || [];
+  const steps = Object.keys(guide.photos || {}).map(Number)
+    .filter(n => Number.isInteger(n) && n >= 1 && guide.photos[String(n)]?.length)
+    .sort((a, b) => b - a);
+  const total = steps.reduce((n, st) => n + guide.photos[String(st)].length, 0);
+  const days = steps.map(st => {
+    const urls = guide.photos[String(st)];
+    const l = lessons.find(x => x.step === st);
+    const when = l ? `${mdKo(l.date)}(${weekdayKo(l.date)}) · ${st}차시` : `${st}차시`;
+    return `
+    <div class="modal-box"><h3>${escapeHtml(when)} · ${urls.length}장</h3>
+      <div class="photo-grid">${urls.map((u, i) => `<a href="${escapeHtml(u)}" target="_blank" rel="noopener"><img src="${escapeHtml(u)}" alt="${escapeHtml(when)} 수업 사진 ${i + 1}" loading="lazy" /></a>`).join('')}</div>
+    </div>`;
+  }).join('');
+  openModal(`
+    <h2 id="modalTitle" class="modal-title">📷 ${escapeHtml(item.title)} 수업 앨범</h2>
+    <p id="modalSub" class="modal-sub">${total ? `수업 날짜별 사진 ${total}장 · 사진을 누르면 크게 보입니다.` : '아직 올라온 수업 사진이 없습니다.'}</p>
+    ${days}
+    <div class="modal-actions"><button class="btn-ghost" type="button" data-close>닫기</button></div>`, '[data-close]');
 }
 
 function openDotInfo(classId, step, guide) {
@@ -381,6 +412,8 @@ document.addEventListener('keydown', e => {
 document.addEventListener('click', e => {
   const dot = e.target.closest('.dot[data-class]');
   if (dot) { requestGuide(Number(dot.dataset.class), Number(dot.dataset.step)); return; }
+  const album = e.target.closest('[data-album]');
+  if (album) { requestGuide(Number(album.dataset.album), ALBUM); return; }
   if (e.target.closest('[data-close]')) { closeModal(); return; }
   if (e.target.closest('[data-inquiry]')) { openInquiry(); }
 });
